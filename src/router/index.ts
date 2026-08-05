@@ -26,6 +26,19 @@ const router = createRouter({
       component: () => import('@/views/ChatView.vue'),
       meta: { title: '聊天', requiresAuth: true },
     },
+    {
+      // 群通话（TRTC）独立页：主叫由聊天页选完成员后跳入，被叫由来电事件跳入
+      path: '/group-call',
+      name: 'group-call',
+      component: () => import('@/views/GroupCallView.vue'),
+      meta: { title: '群通话', requiresAuth: true },
+    },
+      {
+          path: '/meeting',
+          name: 'meeting',
+          component: () => import('@/views/MeetingView.vue'),
+          meta: { title: '会议', requiresAuth: true },
+      },
   ],
 })
 

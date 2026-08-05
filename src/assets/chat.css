@@ -316,6 +316,743 @@
   color: #94a3b8;
 }
 
+/* ---------- 钱包弹窗 ---------- */
+.wallet {
+  padding: 4px 0;
+}
+
+/* 上方余额卡片 */
+.wallet-card {
+  padding: 18px 20px 16px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  color: #fff;
+  box-shadow: 0 16px 30px -18px rgba(99, 102, 241, 0.9);
+}
+
+.wallet-card-label {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.wallet-card-balance {
+  margin-top: 6px;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.5px;
+}
+
+.wallet-card-symbol {
+  margin-right: 4px;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.wallet-card-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.wallet-action {
+  flex: 1;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.wallet-action:hover {
+  background: rgba(255, 255, 255, 0.28);
+  transform: translateY(-1px);
+}
+
+.wallet-action.primary {
+  background: #fff;
+  border-color: #fff;
+  color: #6d28d9;
+}
+
+.wallet-action.primary:hover {
+  background: #f5f3ff;
+}
+
+.wallet-action svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+/* 下方流水 */
+.wallet-flow {
+  margin-top: 18px;
+}
+
+.wallet-flow-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+  margin-bottom: 10px;
+}
+
+.wallet-flow-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.wallet-flow-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 4px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.wallet-flow-item:last-child {
+  border-bottom: none;
+}
+
+.wallet-flow-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wallet-flow-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.wallet-flow-icon.income {
+  background: #dcfce7;
+  color: #16a34a;
+}
+
+.wallet-flow-icon.expense {
+  background: #fee2e2;
+  color: #dc2626;
+}
+
+.wallet-flow-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.wallet-flow-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wallet-flow-time {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wallet-flow-remark {
+  margin-left: 2px;
+}
+
+.wallet-flow-amount {
+  flex-shrink: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.wallet-flow-amount.income {
+  color: #16a34a;
+}
+
+.wallet-flow-amount.expense {
+  color: #0f172a;
+}
+
+.wallet-more {
+  width: 100%;
+  height: 34px;
+  margin-top: 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+  font-size: 13px;
+  color: #6366f1;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.wallet-more:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.wallet-more:disabled {
+  color: #94a3b8;
+  cursor: default;
+}
+
+.wallet-more-end {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+/* 钱包未开通：设置支付密码 */
+.wallet-init {
+  padding: 8px 4px 4px;
+}
+
+.wallet-init-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto;
+  border-radius: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  color: #fff;
+}
+
+.wallet-init-icon svg {
+  width: 28px;
+  height: 28px;
+}
+
+.wallet-init-title {
+  margin-top: 14px;
+  text-align: center;
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.wallet-init-desc {
+  margin-top: 6px;
+  text-align: center;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.wallet-field {
+  display: block;
+  margin-top: 16px;
+}
+
+.wallet-field-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.wallet-field input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  font-size: 15px;
+  letter-spacing: 6px;
+  color: #0f172a;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.wallet-field input::placeholder {
+  letter-spacing: normal;
+  color: #cbd5e1;
+}
+
+.wallet-field input:focus {
+  border-color: #6366f1;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+}
+
+.wallet-field input.error {
+  border-color: #ef4444;
+}
+
+.wallet-field input.error:focus {
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.15);
+}
+
+.wallet-field-error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #ef4444;
+}
+
+.wallet-init-submit {
+  width: 100%;
+  height: 40px;
+  margin-top: 20px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s, transform 0.15s;
+}
+
+.wallet-init-submit:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.wallet-init-submit:disabled {
+  background: #e2e8f0;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+.wallet-empty {
+  padding: 32px 0;
+  text-align: center;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+/* ---------- 充值弹窗（密钥兑换） ---------- */
+.recharge {
+  padding: 8px 4px 4px;
+}
+
+.recharge-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto;
+  border-radius: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  color: #fff;
+}
+
+.recharge-icon svg {
+  width: 28px;
+  height: 28px;
+}
+
+.recharge-desc {
+  margin-top: 14px;
+  text-align: center;
+  font-size: 13px;
+  color: #94a3b8;
+}
+
+.recharge-field {
+  display: block;
+  margin-top: 18px;
+}
+
+.recharge-field-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.recharge-field input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  font-size: 14px;
+  color: #0f172a;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.recharge-field input::placeholder {
+  color: #cbd5e1;
+}
+
+.recharge-field input:focus {
+  border-color: #6366f1;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+}
+
+.recharge-submit {
+  width: 100%;
+  height: 40px;
+  margin-top: 20px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s, transform 0.15s;
+}
+
+.recharge-submit:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.recharge-submit:disabled {
+  background: #e2e8f0;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+/* ---------- 发红包弹窗 ---------- */
+.packet {
+  padding: 4px 0;
+}
+
+/* 顶部金额卡片：红包色，放大展示当前填写的金额 */
+.packet-card {
+  padding: 18px 20px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #f43f5e, #dc2626);
+  color: #fff;
+}
+
+.packet-card-label {
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+.packet-card-peer {
+  opacity: 0.8;
+}
+
+.packet-card-amount {
+  margin-top: 8px;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.packet-card-symbol {
+  margin-right: 4px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.packet-field {
+  display: block;
+  margin-top: 16px;
+}
+
+.packet-field-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.packet-field input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  font-size: 15px;
+  color: #0f172a;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.packet-field input::placeholder {
+  letter-spacing: normal;
+  color: #cbd5e1;
+}
+
+.packet-field input:focus {
+  border-color: #f43f5e;
+  box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.15);
+}
+
+.packet-field input.error {
+  border-color: #ef4444;
+}
+
+/* 支付密码：与钱包开通处一致的字距，便于数清位数 */
+.packet-password {
+  letter-spacing: 6px;
+}
+
+.packet-field-error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #ef4444;
+}
+
+.packet-submit {
+  width: 100%;
+  height: 42px;
+  margin-top: 22px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #f43f5e, #dc2626);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s, transform 0.15s;
+}
+
+.packet-submit:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.packet-submit:disabled {
+  background: #e2e8f0;
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
+/* ---------- 拆红包弹窗（封面态：接收方 + 红包进行中）---------- */
+/* 整屏红底卡片：发送人 + 祝福语 + 圆形「开」按钮，底部留查看详情入口。
+   卡片满铺弹窗（负 margin 吃掉 body 的 24px 内边距），关闭按钮相应改成浅色。 */
+.packet-open-modal .ant-modal-close {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.packet-open-modal .ant-modal-close:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.packet-open {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: -24px -24px -12px;
+  padding: 40px 24px 28px;
+  border-radius: 8px;
+  background: linear-gradient(160deg, #f05545, #d0342c 62%, #b91c1c);
+  color: #fff;
+  text-align: center;
+}
+
+.packet-open-from {
+  font-size: 15px;
+  font-weight: 600;
+  color: #ffe7c2;
+}
+
+.packet-open-blessing {
+  margin-top: 10px;
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+/* 圆形「开」按钮：金色渐变，红底上最抢眼的一块 */
+.packet-open-btn {
+  width: 84px;
+  height: 84px;
+  margin-top: 30px;
+  border: none;
+  border-radius: 50%;
+  background: linear-gradient(160deg, #ffdf9e, #f5c168 55%, #e0a63f);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  color: #8a2318;
+  font-size: 34px;
+  font-weight: 700;
+  font-family: 'STKaiti', 'KaiTi', serif;
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+
+.packet-open-btn:hover {
+  transform: scale(1.04);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+
+.packet-open-btn:active {
+  transform: scale(0.97);
+}
+
+.packet-open-detail {
+  margin-top: 26px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: rgba(255, 231, 194, 0.85);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.packet-open-detail:hover {
+  color: #ffe7c2;
+}
+
+/* ---------- 红包详情弹窗 ---------- */
+.packet-detail {
+  padding: 4px 0;
+}
+
+.packet-detail-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0 18px;
+  border-bottom: 1px solid #f1f5f9;
+  text-align: center;
+}
+
+.packet-detail-from {
+  font-size: 14px;
+  font-weight: 600;
+  color: #334155;
+}
+
+.packet-detail-blessing {
+  margin-top: 6px;
+  font-size: 13px;
+  color: #94a3b8;
+  word-break: break-word;
+}
+
+.packet-detail-amount {
+  margin-top: 14px;
+  color: #dc2626;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.packet-detail-symbol {
+  margin-right: 3px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.packet-detail-amount-label {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+/* 剩余金额 / 总个数 / 剩余个数 三栏 */
+.packet-detail-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin-top: 16px;
+  padding: 12px 0;
+  border-radius: 10px;
+  background: #fef2f2;
+}
+
+.packet-detail-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.packet-detail-stat + .packet-detail-stat {
+  border-left: 1px solid #fee2e2;
+}
+
+.packet-detail-stat-value {
+  font-size: 16px;
+  font-weight: 600;
+  color: #b91c1c;
+}
+
+.packet-detail-stat-label {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.packet-detail-records {
+  margin-top: 18px;
+}
+
+.packet-detail-records-title {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.packet-record-list {
+  max-height: 260px;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.packet-record-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 2px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.packet-record-item:last-child {
+  border-bottom: none;
+}
+
+.packet-record-avatar {
+  flex-shrink: 0;
+}
+
+.packet-record-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: #1e293b;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.packet-record-amount {
+  flex-shrink: 0;
+  color: #dc2626;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.packet-detail-empty {
+  padding: 28px 0;
+  color: #94a3b8;
+  font-size: 13px;
+  text-align: center;
+}
+
 /* ---------- 发起群聊弹窗 ---------- */
 .group-chat {
   padding: 4px 0;
@@ -991,6 +1728,11 @@
   white-space: pre-wrap;
 }
 
+/* 系统消息（抢红包等）：沿用通知的居中灰条样式，仅字号略大以容纳 emoji 图标 */
+.msg-system .msg-notice-text {
+  font-size: 12.5px;
+}
+
 .msg-row.mine {
   margin-left: auto;
   flex-direction: row;
@@ -1116,6 +1858,126 @@
 .media-name {
   font-size: 13px;
   word-break: break-all;
+}
+
+/* ---------- 通话记录气泡（kind === 'rtc'）---------- */
+/* 图标（语音听筒 / 视频摄像机）+ 状态文案（未接通 / 已拒绝 / 通话时长）+ 媒体类型标注 */
+.bubble-rtc {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.rtc-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.rtc-icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+.rtc-text {
+  font-size: 14px;
+}
+
+/* 媒体类型标注：弱化展示，跟在状态文案后面 */
+.rtc-media {
+  font-size: 11px;
+  opacity: 0.72;
+}
+
+/* ---------- 红包封面气泡（kind === 'redpack'）---------- */
+/* 红色卡片：上区红包图标 + 祝福语 + 状态，下区「红包」标注（拼手气带「共 N 个」）。
+   不复用 .bubble，避免自己/对方两套气泡底色盖掉红色。整卡可点，已领完/过期置灰。 */
+.msg-redpack {
+  width: 232px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: linear-gradient(150deg, #f0553f, #d93a2b);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(217, 58, 43, 0.24);
+  transition: filter 0.15s, transform 0.15s;
+}
+
+.msg-redpack:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+}
+
+/* 已抢完 / 已过期：降饱和度做「失效」态，仍可点开看详情 */
+.msg-redpack.done {
+  background: linear-gradient(150deg, #e0a79f, #c99189);
+  box-shadow: none;
+}
+
+.redpack-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 14px 16px;
+}
+
+.redpack-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffe0b2;
+}
+
+.redpack-icon svg {
+  width: 22px;
+  height: 22px;
+}
+
+.redpack-main {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 祝福语最多两行，超出省略——祝福语最长 30 字，两行足够 */
+.redpack-blessing {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.redpack-status {
+  margin-top: 4px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+/* 底栏：一条更深的色带，标注这是红包 + 份数 */
+.redpack-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 14px;
+  background: rgba(0, 0, 0, 0.14);
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.redpack-count {
+  opacity: 0.9;
 }
 
 /* 图片消息：直接展示图片，不套气泡 */
@@ -2013,4 +2875,102 @@
 
 .my-profile-copy:hover svg {
   fill: #6366f1;
+}
+
+/* ---------- 转发多选 ---------- */
+/* 多选模式：整行拉满宽度，勾选框统一贴到最左边（含自己发的消息） */
+.msg-row.select-mode {
+  cursor: pointer;
+  width: 100%;
+  max-width: 100%;
+}
+.msg-row.select-mode.select-disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+/* 自己发的消息平时靠右：多选时行拉满、气泡仍靠右，但勾选框放最左 */
+.msg-row.mine.select-mode {
+  margin-left: 0;
+  justify-content: flex-start;
+}
+.msg-row.mine.select-mode .bubble-wrap {
+  margin-left: auto;
+}
+
+/* 行首勾选框。margin-bottom 抵消气泡下方「时间行」(gap+meta≈19px)对垂直居中的影响，
+   使勾选框与「气泡」居中，而不是与「气泡+时间」整体居中（后者会偏低）。 */
+.msg-select-check {
+  align-self: center;
+  margin-bottom: 19px;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  margin-right: 12px;
+  border: 2px solid #cbd5e1;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  transition: all 0.15s;
+}
+.msg-select-check.checked {
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  border-color: #6366f1;
+}
+.msg-select-check.disabled {
+  border-color: #e2e8f0;
+}
+.msg-select-check svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* 底部转发工具条（替代输入区） */
+.forward-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px;
+  border-top: 1px solid #e5e7eb;
+  background: #fff;
+}
+.forward-count {
+  font-size: 14px;
+  color: #475569;
+}
+.forward-actions {
+  display: flex;
+  gap: 12px;
+}
+.forward-cancel,
+.forward-confirm {
+  height: 36px;
+  padding: 0 20px;
+  border-radius: 10px;
+  font-size: 14px;
+  cursor: pointer;
+  border: none;
+}
+.forward-cancel {
+  background: #f1f5f9;
+  color: #475569;
+}
+.forward-cancel:hover {
+  background: #e2e8f0;
+}
+.forward-confirm {
+  background: linear-gradient(135deg, #6366f1, #7c3aed);
+  color: #fff;
+}
+.forward-confirm:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 转发选人弹窗：会话头像里的真实图片 */
+.friend-pick-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }

@@ -9,6 +9,7 @@
  * 保持数值与后端严格一致，不要随意改动。
  */
 export enum MessageType {
+    SYSTEM_MESSAGE = 1000,
   /** 文本消息 */
   TEXT_MESSAGE = 1001,
   /** 图片消息 */
@@ -21,6 +22,8 @@ export enum MessageType {
   RED_PACK_MESSAGE = 1005,
 
   NOTICE_MESSAGE = 1006,
+
+  RTC_CALL_MESSAGE  = 1007,
 }
 
 /** type 值 → MessageType 的反查索引，对应后端的 TYPE_INDEX */

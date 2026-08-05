@@ -2,7 +2,14 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { tcpClient, ackResender } from '@/tcp/client'
+import { purgeLocalData } from '@/tcp/forceOffline'
 import { searchUser } from '@/api/user'
+import { getMyselfWallet, initWallet, topUpWallet } from '@/api/wallet'
+import { buildTopUpDTO } from '@/model/dto/LinkWalletTopUpDTO'
+import { sendPacket, getRedPacket, grabPacket } from '@/api/redPacket'
+import { PacketType } from '@/model/dto/LinkSendPacketDTO'
+import { flowToRecord, toAmount } from '@/utils/wallet'
+import { md5 } from '@/utils/md5'
 import { addFriend as addFriendApi, approveFriend } from '@/api/friend'
 import { createChat, reportSession } from '@/api/chat'
 import { createGroup, getGroupMembers, joinGroup, removeGroupMembers, addGroupAdministrators } from '@/api/group'
@@ -15,10 +22,13 @@ import type { LinkChatInfoVO } from '@/model/entity/LinkChatInfoVO'
 import type { LinkFriendInfoVO } from '@/model/entity/LinkFriendInfoVO'
 import type { LinkGroupMemberDTO } from '@/model/dto/LinkGroupMemberDTO'
 import type { LinkGroupMemberVO } from '@/model/entity/LinkGroupMemberVO'
+import type { LinkMyselfWalletInfoVO } from '@/model/entity/LinkMyselfWalletInfoVO'
+import type { LinkRedPacketVO } from '@/model/entity/LinkRedPacketVO'
 import { canManageGroup, GroupMemberRole } from '@/model/entity/LinkGroupMemberVO'
 import { LinkFriendSource } from '@/model/enum/LinkFriendSource'
 import { EventType, encodePackJson } from '@/tcp/protocol'
-import { clearAuthCredentials, getAuthCredentials } from '@/tcp/auth'
+import { sendForward, buildForwardMessage, type LinkSingleForward } from '@/tcp/forward'
+import { getAuthCredentials } from '@/tcp/auth'
 import { userStore } from '@/store/user'
 import { friendStore } from '@/store/friend'
 import { chatStore } from '@/store/chat'
@@ -32,7 +42,6 @@ import {
   putSession,
   putSessions,
   patchSession,
-  clearSessions,
   type StoredSession,
 } from '@/tcp/sessionStore'
 import type {
@@ -44,6 +53,7 @@ import type {
   MessageQuote,
   Notification,
   PendingMedia,
+  WalletRecord,
 } from '@/entity'
 import {
   avatarChar,
@@ -51,13 +61,17 @@ import {
   formatTime,
   genMessageId,
   isQuotableType,
+  canGrabRedPack,
+  redPackSummaryOfRaw,
   nextMsgId,
   nowTime,
   readImageSize,
   sortMessagesBySeq,
   summaryOf,
   noticeSummaryOf,
+  systemSummaryOfRaw,
   renderMentionText,
+  rtcSummaryOfRaw,
   toUiMessage,
   unreadOf,
   voToSession,
@@ -65,6 +79,8 @@ import {
   mergeServerSession,
 } from '@/utils/chat'
 import { createEventHandlers, type ChatContext } from '@/tcp/handler'
+import { applyRedPacketGrab } from '@/tcp/redPacketGrab'
+import type { LinkRTCCall } from '@/model/entity/LinkRTCCall'
 
 /** 当前选中会话的本地存储 key（刷新后恢复用） */
 export const ACTIVE_CONV_KEY = 'activeConvId'
@@ -138,6 +154,18 @@ export function useChatController() {
   // 当前正在引用回复的目标消息快照（点消息「引用」入口后置上，发送后/取消后清空）。
   // 存成 MessageQuote：既是输入区引用预览的数据源，也是发送时 quote 定位字段的来源。
   const replyTarget = ref<MessageQuote | null>(null)
+
+  // ---------- 转发（多选） ----------
+  // 是否处于「转发多选」模式：右键消息选「转发」后进入，气泡显示勾选框、底部出现转发工具条。
+  const forwardMode = ref(false)
+  // 已勾选待转发的消息本地 id 集合（Message.id，UI 层唯一）。
+  const forwardSelectedIds = ref<Set<number>>(new Set())
+  // 选接收者弹窗开关 + 已选接收者会话 id（Conversation.id）+ 发送中标记。
+  const showForwardPick = ref(false)
+  const forwardTargetIds = ref<string[]>([])
+  const forwarding = ref(false)
+  // 已勾选的消息数量（模板显示「已选 N 条」用）。
+  const forwardSelectedCount = computed(() => forwardSelectedIds.value.size)
 
   // 表情面板候选
   const emojis = ['😀', '😂', '😊', '😍', '🤔', '👍', '🎉', '❤️', '🙏', '😭', '😎', '🔥', '✅', '💯', '👏', '🚀']
@@ -234,6 +262,44 @@ export function useChatController() {
   // 取某会话内某 userId 的最新群昵称（渲染 @块优先用它，拉不到再回退快照/uid）
   function memberNameOf(convId: string, userId: string): string | undefined {
     return (mentionMembersCache[convId] ?? []).find((m) => m.userId === userId)?.nickname
+  }
+
+  /**
+   * 按 userId 解析展示昵称——系统消息文案（「xx领取了我的红包」）、@块、引用条共用。
+   *
+   * 后端没有「按 userId 查用户」的接口，所以走本地多级兜底，逐级放宽：
+   *  1. 本人           → 登录昵称
+   *  2. 本会话群成员    → 群昵称（最准，群内改过备注也认）
+   *  3. 好友列表       → 备注优先、其次好友昵称
+   *  4. 会话列表       → 单聊会话标题（对端昵称）
+   *  5. 其它群的成员缓存 → 同一个人可能已在别的群里缓存过
+   * 全都命中不了才返回 undefined，由调用方兜底成中性称呼——不要把 userId 直接暴给用户看。
+   */
+  function resolveUserName(convId: string, userId: string): string | undefined {
+    if (!userId) return undefined
+
+    // 1. 本人
+    if (userId === getMyId()) return store.userInfo?.nickName || '我'
+
+    // 2. 当前会话的群成员昵称
+    const inConv = memberNameOf(convId, userId)
+    if (inConv) return inConv
+
+    // 3. 好友备注 / 昵称
+    const f = friend.friends.find((x) => x.userId === userId)
+    if (f?.remark || f?.nickname) return f.remark || f.nickname
+
+    // 4. 单聊会话标题（对端昵称）
+    const single = conversations.find((c) => !c.isGroup && c.id === userId)
+    if (single?.name) return single.name
+
+    // 5. 其它群缓存里捞一把（同一个人在多个群时能命中）
+    for (const list of Object.values(mentionMembersCache)) {
+      const hit = list.find((m) => m.userId === userId)?.nickname
+      if (hit) return hit
+    }
+
+    return undefined
   }
 
   // 确保某群会话的成员列表已加载（进群会话时懒加载，缓存后不重复拉）
@@ -716,10 +782,11 @@ export function useChatController() {
   function buildQuoteFromMessage(conv: Conversation, msg: Message): MessageQuote | null {
     if (!msg.backendId || typeof msg.seq !== 'number') return null
     const type = msg.type ?? MessageType.TEXT_MESSAGE
-    // 原发送者昵称：本人发的用当前昵称；群里取成员最新昵称，兜底会话名/发送者 id
+    // 原发送者昵称：本人发的用当前昵称；其余走多级兜底（群成员 → 好友 → 会话），
+    // 都解析不到才退回会话名——不要把 sndId 当昵称展示
     const sndName = msg.fromMe
       ? currentUser.name
-      : (conv.isGroup ? memberNameOf(conv.id, msg.sndId ?? '') : undefined) || conv.name || (msg.sndId ?? '')
+      : resolveUserName(conv.id, msg.sndId ?? '') || conv.name || '对方'
     // 图片/视频引用带缩略图（本地先用原图 url 兜底，后端会补 thumbUrl）
     const thumbUrl = msg.kind === 'image' || msg.kind === 'video' ? msg.imageUrl || msg.videoUrl : undefined
     return {
@@ -758,6 +825,128 @@ export function useChatController() {
   // 取消引用（点引用预览的 × / 发送后自动调用）
   function cancelReply() {
     replyTarget.value = null
+  }
+
+  // ---------- 转发（多选） ----------
+  /** 右键消息选「转发」：进入多选模式，并把该条预勾选。 */
+  function startForward(msg: Message) {
+    if (!buildForwardMessage(msg)) {
+      message.info('该消息不支持转发')
+      return
+    }
+    forwardMode.value = true
+    forwardSelectedIds.value = new Set([msg.id])
+  }
+
+  /** 多选模式下点击气泡：勾选/取消勾选一条消息（不支持转发的类型忽略）。 */
+  function toggleForwardSelect(msg: Message) {
+    if (!buildForwardMessage(msg)) return
+    const next = new Set(forwardSelectedIds.value)
+    if (next.has(msg.id)) next.delete(msg.id)
+    else {
+      if (next.size >= 100) {
+        message.warning('最多选择 100 条消息')
+        return
+      }
+      next.add(msg.id)
+    }
+    forwardSelectedIds.value = next
+  }
+
+  /** 退出多选模式，清空勾选。 */
+  function cancelForward() {
+    forwardMode.value = false
+    forwardSelectedIds.value = new Set()
+  }
+
+  /** 点底部「转发」按钮：校验有勾选后打开选接收者弹窗。 */
+  function openForwardPick() {
+    if (forwardSelectedIds.value.size === 0) {
+      message.info('请先选择要转发的消息')
+      return
+    }
+    forwardTargetIds.value = []
+    showForwardPick.value = true
+  }
+
+  function closeForwardPick() {
+    showForwardPick.value = false
+  }
+
+  /** 选接收者弹窗里勾选/取消一个会话。 */
+  function toggleForwardTarget(convId: string) {
+    const at = forwardTargetIds.value.indexOf(convId)
+    if (at === -1) {
+      if (forwardTargetIds.value.length >= 10) {
+        message.warning('最多转发给 10 个会话')
+        return
+      }
+      forwardTargetIds.value.push(convId)
+    } else {
+      forwardTargetIds.value.splice(at, 1)
+    }
+  }
+
+  /** 确认转发：构建 LinkSingleForward 并发送。 */
+  function confirmForward() {
+    const conv = activeConversation.value
+    console.log('[转发] 开始 confirmForward', {
+      activeChatId: conv.chatId,
+      selectedMsgIds: Array.from(forwardSelectedIds.value),
+      targetConvIds: forwardTargetIds.value,
+      convMsgCount: conv.messages.length,
+    })
+    // 1. 收集勾选的消息（保持聊天框里的顺序），还原成后端 ForwardMessage
+    const picked = conv.messages.filter((m) => forwardSelectedIds.value.has(m.id))
+    console.log('[转发] 勾选到的消息', picked.map((m) => ({ id: m.id, backendId: m.backendId, type: m.type, kind: m.kind })))
+    const forwardMessages = picked
+      .map(buildForwardMessage)
+      .filter((m): m is NonNullable<typeof m> => m != null)
+    console.log('[转发] 还原成 ForwardMessage', forwardMessages)
+    if (forwardMessages.length === 0) {
+      console.warn('[转发] forwardMessages 为空，中止（可能消息缺 backendId 或类型不支持）')
+      message.info('没有可转发的消息')
+      return
+    }
+    // 2. 收集接收者会话 → RcvInfo（rcvId=对端 userId，chatId=会话记录 id）
+    const receivers = forwardTargetIds.value
+      .map((id) => conversations.find((c) => c.id === id))
+      .filter((c): c is NonNullable<typeof c> => c != null && !c.isGroup) // 单聊转发，暂不含群
+      .map((c) => ({ rcvId: c.id, type: EventType.DEFAULT_MESSAGE, chatId: c.chatId }))
+    console.log('[转发] 接收者 RcvInfo', receivers)
+    if (receivers.length === 0) {
+      console.warn('[转发] receivers 为空，中止（选中的会话可能是群，或 conversations 里找不到）')
+      message.info('请选择转发的接收者')
+      return
+    }
+
+    const forward: LinkSingleForward = {
+      sndId: getMyId(),
+      sessionId: conv.chatId,
+      rcvId: receivers,
+      messages: forwardMessages,
+    }
+    console.log('[转发] 即将发送 LinkSingleForward =', JSON.stringify(forward))
+
+    forwarding.value = true
+    const result = sendForward(forward)
+    forwarding.value = false
+    console.log('[转发] sendForward 结果 =', result)
+    if (!result.ok) {
+      const tip =
+        result.reason === 'too_many_messages'
+          ? '最多转发 100 条消息'
+          : result.reason === 'too_many_receivers'
+            ? '最多转发给 10 个会话'
+            : result.reason === 'message_too_large'
+              ? '有消息内容过大，无法转发'
+              : '没有可转发的内容'
+      message.warning(tip)
+      return
+    }
+    message.success(`已转发给 ${receivers.length} 个会话`)
+    showForwardPick.value = false
+    cancelForward()
   }
 
   // ---------- 媒体选择/上传 ----------
@@ -913,6 +1102,455 @@ export function useChatController() {
     }
   }
 
+  // ---------- 钱包 ----------
+  const WALLET_PAGE_SIZE = 20
+
+  const showWallet = ref(false)
+  const walletLoading = ref(false) // 首屏
+  const walletLoadingMore = ref(false) // 下一页
+  const walletBalance = ref(0)
+  const walletRecords = reactive<WalletRecord[]>([])
+  const walletCursor = ref<string | undefined>(undefined)
+  const walletHasMore = ref(false)
+  // 钱包是否已初始化；null=还没问过后端（首屏加载中），false=需先设置支付密码
+  const walletCreated = ref<boolean | null>(null)
+  // 设置支付密码
+  const walletPassword = ref('')
+  const walletPasswordConfirm = ref('')
+  const walletIniting = ref(false)
+
+  /**
+   * 把后端返回的钱包 VO 落到本地状态。
+   * myself-wallet 与 init-wallet 返回的是同一个 VO，故共用这段。
+   * append=true 表示这是翻页结果，流水追加而非替换。
+   */
+  function applyWalletInfo(info: LinkMyselfWalletInfoVO | undefined, append: boolean) {
+    // created=false：钱包未初始化，后端不会返回余额与流水，转去引导设置支付密码
+    walletCreated.value = Boolean(info?.created)
+    if (!walletCreated.value) {
+      walletBalance.value = 0
+      walletRecords.splice(0, walletRecords.length)
+      walletCursor.value = undefined
+      walletHasMore.value = false
+      return
+    }
+
+    walletBalance.value = toAmount(info?.balance)
+
+    const pager = info?.pager
+    const list = (pager?.list || []).map(flowToRecord)
+    if (append) {
+      walletRecords.push(...list)
+    } else {
+      walletRecords.splice(0, walletRecords.length, ...list)
+    }
+    walletCursor.value = pager?.nextCursor || undefined
+    // 没有 nextCursor 时即便 hasMore 为 true 也走不下去，两者取与
+    walletHasMore.value = Boolean(pager?.hasMore && pager?.nextCursor)
+  }
+
+  /**
+   * 拉取钱包数据。
+   * first=true 时重置列表与游标（打开弹窗/刷新）；否则按 walletCursor 取下一页。
+   * 游标分页没有 offset，位置由 nextCursor 锚定，所以翻页时必须原样带回上次的游标。
+   */
+  async function fetchWallet(first: boolean) {
+    const myId = store.userId
+    if (!myId) {
+      message.error('登录信息缺失，请重新登录')
+      return
+    }
+    if (first) {
+      walletLoading.value = true
+    } else {
+      // 没有下一页或正在加载时不重复请求
+      if (!walletHasMore.value || walletLoadingMore.value) return
+      walletLoadingMore.value = true
+    }
+    try {
+      const res = await getMyselfWallet({
+        userId: myId,
+        cursor: first ? undefined : walletCursor.value,
+        limit: WALLET_PAGE_SIZE,
+      })
+      const body = res.data
+      if (body?.code !== 200) {
+        message.error(body?.msg || '钱包信息获取失败')
+        return
+      }
+      applyWalletInfo(body.data, !first)
+    } catch (err) {
+      console.error('[钱包] 获取失败：', err)
+      message.error('钱包信息获取失败')
+    } finally {
+      walletLoading.value = false
+      walletLoadingMore.value = false
+    }
+  }
+
+  /**
+   * 初始化钱包：校验两次密码 → MD5 → init-wallet。
+   * init-wallet 成功后直接返回初始化好的钱包 VO，落进状态即可，无需再调 myself-wallet。
+   */
+  async function submitInitWallet() {
+    const myId = store.userId
+    if (!myId) {
+      message.error('登录信息缺失，请重新登录')
+      return
+    }
+    const pwd = walletPassword.value
+    const confirm = walletPasswordConfirm.value
+    if (!/^\d{6}$/.test(pwd)) {
+      message.error('支付密码需为 6 位数字')
+      return
+    }
+    if (pwd !== confirm) {
+      message.error('两次输入的支付密码不一致')
+      return
+    }
+    if (walletIniting.value) return
+
+    walletIniting.value = true
+    try {
+      const res = await initWallet({ userId: myId, password: md5(pwd) })
+      const body = res.data
+      if (body?.code !== 200) {
+        message.error(body?.msg || '钱包初始化失败')
+        return
+      }
+      // 明文密码用完即清，别留在内存里
+      walletPassword.value = ''
+      walletPasswordConfirm.value = ''
+      applyWalletInfo(body.data, false)
+      message.success('钱包初始化成功')
+    } catch (err) {
+      console.error('[钱包] 初始化失败：', err)
+      message.error('钱包初始化失败')
+    } finally {
+      walletIniting.value = false
+    }
+  }
+
+  function openWallet() {
+    showUserMenu.value = false
+    showWallet.value = true
+    // 每次打开都重新拉首页，避免展示上次的旧余额
+    walletCursor.value = undefined
+    walletHasMore.value = false
+    walletCreated.value = null
+    walletPassword.value = ''
+    walletPasswordConfirm.value = ''
+    void fetchWallet(true)
+  }
+
+  function closeWallet() {
+    showWallet.value = false
+  }
+
+  function loadMoreWallet() {
+    void fetchWallet(false)
+  }
+
+  // ---------- 充值（密钥兑换） ----------
+  const showRecharge = ref(false)
+  const rechargeSecretKey = ref('')
+  const rechargeRedeeming = ref(false)
+
+  function openRecharge() {
+    rechargeSecretKey.value = ''
+    showRecharge.value = true
+  }
+
+  function closeRecharge() {
+    showRecharge.value = false
+    rechargeSecretKey.value = ''
+  }
+
+  /**
+   * 用密钥兑换余额。成功后重新拉一次钱包首页，让余额与流水都反映这笔入账
+   * （top-up 的返回体只表态成败，不保证带完整的流水分页）。
+   */
+  async function submitRecharge() {
+    const myId = store.userId
+    if (!myId) {
+      message.error('登录信息缺失，请重新登录')
+      return
+    }
+    const key = rechargeSecretKey.value.trim()
+    if (!key) {
+      message.error('请输入兑换密钥')
+      return
+    }
+    if (rechargeRedeeming.value) return
+
+    rechargeRedeeming.value = true
+    try {
+      const res = await topUpWallet(buildTopUpDTO(myId, key))
+      const body = res.data
+      if (body?.code !== 200) {
+        message.error(body?.msg || '兑换失败')
+        return
+      }
+      message.success('兑换成功')
+      closeRecharge()
+      // 回到首页重拉：游标分页没法只追加「最新一条」，重置游标整段刷新才不会错位
+      walletCursor.value = undefined
+      walletHasMore.value = false
+      await fetchWallet(true)
+    } catch (err) {
+      console.error('[钱包] 兑换失败：', err)
+      message.error('兑换失败')
+    } finally {
+      rechargeRedeeming.value = false
+    }
+  }
+
+  function withdrawWallet() {
+    message.info('提现功能待接入')
+  }
+
+  // ---------- 红包 ----------
+  const showRedPacket = ref(false)
+  // 金额/个数按字符串存：输入中间态（"1."、""）用 number 存不住
+  const packetAmount = ref('')
+  const packetCount = ref('')
+  const packetBlessing = ref('')
+  const packetPassword = ref('')
+  const packetSending = ref(false)
+  /**
+   * 本次红包的业务流水号：打开弹窗时生成一次，发送成功后清空。
+   * 同一个红包重试（网络抖动、重复点击）复用同一个号，由后端幂等去重，避免重复扣款。
+   */
+  const packetBizId = ref('')
+
+  /** 当前会话是否群聊：决定要不要填个数、以及发普通红包还是拼手气红包 */
+  const packetIsGroup = computed(() => Boolean(activeConversation.value.isGroup))
+
+  function openRedPacket() {
+    const conv = activeConversation.value
+    if (!conv.chatId) {
+      message.error('请先选择会话')
+      return
+    }
+    showEmoji.value = false
+    packetAmount.value = ''
+    packetCount.value = packetIsGroup.value ? '1' : ''
+    packetBlessing.value = ''
+    packetPassword.value = ''
+    packetBizId.value = genMessageId()
+    showRedPacket.value = true
+  }
+
+  function closeRedPacket() {
+    showRedPacket.value = false
+    // 明文支付密码用完即清，别留在内存里
+    packetPassword.value = ''
+  }
+
+  /**
+   * 发红包：校验 → MD5 支付密码 → send-packet。
+   * 成功后不本地插气泡——红包消息由服务端推送给会话内所有人（含自己），
+   * 这里抢先插一条会和推送的那条重复。
+   */
+  async function sendRedPacket() {
+    const myId = store.userId
+    if (!myId) {
+      message.error('登录信息缺失，请重新登录')
+      return
+    }
+    const conv = activeConversation.value
+    if (!conv.chatId) {
+      message.error('请先选择会话')
+      return
+    }
+
+    const isGroup = packetIsGroup.value
+    const amount = Number(packetAmount.value)
+    if (!Number.isFinite(amount) || amount <= 0) {
+      message.error('请输入正确的红包金额')
+      return
+    }
+    // 单聊固定 1 个；群聊按填写的个数拆
+    const count = isGroup ? Number(packetCount.value) : 1
+    if (isGroup && (!Number.isInteger(count) || count < 1)) {
+      message.error('请输入正确的红包个数')
+      return
+    }
+    if (isGroup && amount < count * 0.01) {
+      message.error('金额太少，不够拆成这么多个红包')
+      return
+    }
+    if (!/^\d{6}$/.test(packetPassword.value)) {
+      message.error('请输入 6 位支付密码')
+      return
+    }
+    if (packetSending.value) return
+
+    packetSending.value = true
+    try {
+      const res = await sendPacket({
+        sndId: myId,
+        // 接收方：单聊为对端 userId（conv.id），群聊为群会话的 chatId（后端约定，与下面 chatId 同值）
+        rcvId: isGroup ? conv.chatId : conv.id,
+        chatId: conv.chatId,
+        bizDetailId: packetBizId.value || genMessageId(),
+        // 浮点误差（0.1+0.2）会让金额差一分钱，取两位小数后再送
+        amount: Number(amount.toFixed(2)),
+        type: isGroup ? PacketType.LUCKY : PacketType.SINGLE,
+        count,
+        password: md5(packetPassword.value),
+        blessing: packetBlessing.value.trim() || '恭喜发财，大吉大利',
+      })
+      const body = res.data
+      if (body?.code !== 200) {
+        message.error(body?.msg || '红包发送失败')
+        return
+      }
+      message.success('红包已发出')
+      packetBizId.value = ''
+      closeRedPacket()
+    } catch (err) {
+      console.error('[红包] 发送失败：', err)
+      message.error('红包发送失败')
+    } finally {
+      packetSending.value = false
+    }
+  }
+
+  // ---------- 红包详情 / 领取 ----------
+  const showPacketDetail = ref(false)
+  /** true=拆红包封面态（接收方 + 进行中），false=详情态 */
+  const packetDetailCover = ref(false)
+  const packetDetailLoading = ref(false)
+  /** 「开」按钮请求中：防抖，避免连点重复领取 */
+  const packetGrabbing = ref(false)
+  const packetDetail = ref<LinkRedPacketVO | null>(null)
+  /** 当前查看的红包 id（封面态点「查看详情」时才用得上） */
+  const packetDetailId = ref('')
+  /** 当前查看的红包所在消息的后端 id（backendId），领取时要一并带给后端 */
+  const packetDetailMessageId = ref('')
+  /** 祝福语与发送者昵称：取自消息本身，弹窗头部展示用 */
+  const packetDetailBlessing = ref('')
+  const packetDetailSender = ref('')
+
+  /**
+   * 拉红包详情：总额 / 剩余额 / 总个数 / 剩余个数 + 领取记录。
+   * 拉失败时把 detail 置空，弹窗自己会显示「红包详情获取失败」。
+   */
+  async function fetchPacketDetail(packetId: string) {
+    if (!packetId) {
+      message.error('红包数据缺失，无法查看详情')
+      return
+    }
+    const myId = store.userId
+    if (!myId) {
+      message.error('登录信息缺失，请重新登录')
+      return
+    }
+    packetDetailLoading.value = true
+    try {
+      const res = await getRedPacket({ packetId, userId: myId })
+      const body = res.data
+      if (body?.code !== 200) {
+        message.error(body?.msg || '红包详情获取失败')
+        packetDetail.value = null
+        return
+      }
+      packetDetail.value = body.data ?? null
+    } catch (err) {
+      console.error('[红包] 详情获取失败：', err)
+      message.error('红包详情获取失败')
+      packetDetail.value = null
+    } finally {
+      packetDetailLoading.value = false
+    }
+  }
+
+  /**
+   * 点击红包气泡。
+   *  - 自己发的：只能看详情，直接拉 get-red-packet；
+   *  - 别人发的、进行中(status=0) 且我还没领过：先开封面，点「开」领取 / 点「查看详情」再拉；
+   *  - 其余（已抢完(1) / 已过期退款(2) / 我已在 claimantIds 里）：直接看详情。
+   */
+  function onRedPackClick(msg: Message) {
+    const info = msg.redPack
+    if (!info) return
+    // 状态与已领取人以消息本地快照为准：能不能领由后端最终裁定，前端只决定先开哪一屏
+    const canGrab = canGrabRedPack(info, getMyId(), msg.fromMe)
+
+    packetDetailId.value = info.packetId
+    packetDetailMessageId.value = msg.backendId ?? ''
+    packetDetailBlessing.value = info.blessing || '恭喜发财，大吉大利'
+    packetDetailSender.value = msg.fromMe
+      ? '我'
+      : resolveUserName(activeConversation.value.id, msg.sndId || '') ||
+        activeConversation.value.name
+    packetDetail.value = null
+    packetDetailCover.value = canGrab
+    showPacketDetail.value = true
+
+    // 封面态先不请求，等用户点「查看红包详情」；详情态直接拉
+    if (!canGrab) void fetchPacketDetail(info.packetId)
+  }
+
+  /** 封面态点「查看红包详情」：切到详情态并拉数据 */
+  function viewPacketDetail() {
+    packetDetailCover.value = false
+    void fetchPacketDetail(packetDetailId.value)
+  }
+
+  /**
+   * 点「开」领红包：POST /red-pack/grab-pack，成功后 data 是抢到的金额。
+   *
+   * 抢完 / 已过期 / 重复领都由后端判定并回非 200，前端只按 msg 提示；
+   * 领取成功后切到详情态并重拉一次详情，让用户看到自己的战绩和其他人的记录。
+   */
+  async function grabRedPacket() {
+    const myId = store.userId
+    if (!myId) {
+      message.error('登录信息缺失，请重新登录')
+      return
+    }
+    const packetId = packetDetailId.value
+    const messageId = packetDetailMessageId.value
+    if (!packetId || !messageId) {
+      message.error('红包数据缺失，无法领取')
+      return
+    }
+    if (packetGrabbing.value) return
+
+    packetGrabbing.value = true
+    try {
+      const res = await grabPacket({ userId: myId, messageId, packetId })
+      const body = res.data
+      if (body?.code !== 200) {
+        // 抢完 / 过期 / 已领过：提示后仍切到详情，让用户看看谁抢走了
+        message.warning(body?.msg || '红包领取失败')
+        // packetDetailCover.value = false
+        // void fetchPacketDetail(packetId)
+        return
+      }
+      message.success(`领取成功，¥${toAmount(body.data).toFixed(2)}`)
+      // 本地先把自己并进这条红包消息的 claimantIds，气泡即刻变「已领取」，不必等后端广播。
+      // 后端随后推来的抢红包系统消息会再并一次，applyRedPacketGrab 幂等，重复无副作用。
+      await applyRedPacketGrab(messageId, myId, activeConversation.value)
+      packetDetailCover.value = false
+      void fetchPacketDetail(packetId)
+    } catch (err) {
+      console.error('[红包] 领取失败：', err)
+      message.error('红包领取失败')
+    } finally {
+      packetGrabbing.value = false
+    }
+  }
+
+  function closePacketDetail() {
+    showPacketDetail.value = false
+    packetDetail.value = null
+    packetDetailId.value = ''
+    packetDetailMessageId.value = ''
+  }
+
   // ---------- 群信息 / 群成员 ----------
   const showGroupInfo = ref(false)
   const groupMembers = ref<LinkGroupMemberVO[]>([])
@@ -940,17 +1578,29 @@ export function useChatController() {
     showGroupInfo.value = false
   }
 
-  // 拉取群成员列表（POST /group/get-member）
+  /**
+   * 纯拉取群成员（POST /group/get-member），只返回数据，不写 groupMembers。
+   *
+   * 群通话选人这类场景需要「当前这个群」的实时名单：groupMembers 只在打开群信息
+   * 抽屉时才刷新，直接拿会是空的，或者更糟——上一个群的残留成员。
+   * 业务码失败在这里提示并抛出，网络层错误由 axios 拦截器统一提示。
+   */
+  async function fetchGroupMembers(groupId: string, limit = MEMBER_PAGE_SIZE) {
+    const res = await getGroupMembers({ groupId, offset: 0, limit })
+    const body = res.data
+    if (body.code !== 200) {
+      const msg = body.msg || '获取群成员失败'
+      message.error(msg)
+      throw new Error(msg)
+    }
+    return body.data ?? []
+  }
+
+  // 拉取群成员列表并填充群信息抽屉
   async function loadGroupMembers(groupId: string) {
     loadingMembers.value = true
     try {
-      const res = await getGroupMembers({ groupId, offset: 0, limit: MEMBER_PAGE_SIZE })
-      const body = res.data
-      if (body.code !== 200) {
-        message.error(body.msg || '获取群成员失败')
-        return
-      }
-      groupMembers.value = body.data ?? []
+      groupMembers.value = await fetchGroupMembers(groupId)
     } catch (err) {
       console.error('[群成员] 拉取失败：', err)
     } finally {
@@ -1185,16 +1835,11 @@ export function useChatController() {
 
   // ---------- 登出 ----------
   function logout() {
-    // 主动登出：先把当前会话已读位点上报后端（在清 token 之前，否则带不上鉴权头），
-    // 再关闭连接（不触发自动重连）并清除认证凭据与会话/好友缓存
+    // 主动登出：先把当前会话已读位点上报后端（必须在清 token 之前，否则带不上鉴权头），
+    // 再走与「被顶下线」同一份清理：断连(不重连) + TRTC 登出 + Pinia + localStorage
+    // + IndexedDB(会话/消息/ACK)。清理的同步部分先跑完，跳转时守卫已看到未登录状态。
     reportReadOnExit(conversations.find((c) => c.id === activeId.value))
-    tcpClient.close()
-    clearAuthCredentials()
-    chat.clear()
-    friend.clear()
-    store.clear()
-    void clearSessions() // 清空本地会话表，避免多账号串数据
-    localStorage.removeItem('token')
+    void purgeLocalData(tcpClient)
     router.push({ name: 'login' })
   }
 
@@ -1615,11 +2260,25 @@ export function useChatController() {
     const lastMsgFromMe = 'lastMsgFromMe' in c ? c.lastMsgFromMe : undefined
     const lastMsgHasMention = 'lastMsgHasMention' in c ? c.lastMsgHasMention : undefined
     // 列表摘要：通知消息（lastMsgType === NOTICE_MESSAGE）的 lastMsgSummary 是
-    // JoinGroupNoticeData 的 JSON 串，按当前用户视角解析成展示文案；其余类型直接用摘要。
+    // JoinGroupNoticeData 的 JSON 串，按当前用户视角解析成展示文案；系统消息
+    // （SYSTEM_MESSAGE）的摘要是 SystemData 的 JSON 串，按 action 分派渲染成
+    // 「🧧 张三领取了我的红包」这类文案；通话记录
+    // （RTC_CALL_MESSAGE）的摘要是 LinkRtcCallData 的 JSON 串，解析成
+    // 「[语音通话] 未接通」这类文案；红包（RED_PACK_MESSAGE）同理解析成
+    // 「[红包] 祝福语」；其余类型直接用摘要。
     const summaryText =
       c.lastMsgType === MessageType.NOTICE_MESSAGE
         ? noticeSummaryOf(c.lastMsgSummary || '', store.userId)
-        : c.lastMsgSummary || ''
+        : c.lastMsgType === MessageType.SYSTEM_MESSAGE
+          ? systemSummaryOfRaw(c.lastMsgSummary || '', {
+              myId: store.userId,
+              nameOf: (uid) => resolveUserName(c.targetId, uid),
+            })
+          : c.lastMsgType === MessageType.RTC_CALL_MESSAGE
+            ? rtcSummaryOfRaw(c.lastMsgSummary || '')
+            : c.lastMsgType === MessageType.RED_PACK_MESSAGE
+              ? redPackSummaryOfRaw(c.lastMsgSummary || '')
+              : c.lastMsgSummary || ''
     const exist = conversations.find((conv) => conv.id === c.targetId)
     if (exist) {
       exist.chatId = c.chatId
@@ -1763,6 +2422,34 @@ export function useChatController() {
 
   // ---------- 事件处理器接入 ----------
   // 暴露给处理器的共享上下文（只读引用响应式状态 + 控制层操作）
+  // ---------- RTC 来电（收到对端 RTCEventType.CALL） ----------
+  // 来电弹窗的显隐与数据；接受/拒绝由视图层驱动（onIncomingCall 仅置位）。
+  const incomingCall = ref<LinkRTCCall | null>(null)
+  const showIncomingCall = ref(false)
+
+  // 来电主叫的展示名/头像：优先取本地会话（sndId 即对端 id），取不到用 id 兜底
+  const incomingCaller = computed(() => {
+    const id = incomingCall.value?.sndId
+    const conv = id ? conversations.find((c) => c.id === id) : undefined
+    return { name: conv?.name || id || '', avatar: conv?.avatar || '' }
+  })
+
+  function onIncomingCall(callData: LinkRTCCall) {
+    incomingCall.value = callData
+    showIncomingCall.value = true
+  }
+
+  // 通话结束信号：收到对端 CANCEL/HANG_UP 时自增，视图层 watch 它关闭通话弹窗。
+  // 用计数器而非布尔，保证每次结束都能触发 watch（即使上次没被重置）。
+  const callEndTick = ref(0)
+  function onCallEnded() {
+    // 关闭来电框（若还在响铃）
+    showIncomingCall.value = false
+    incomingCall.value = null
+    // 通知视图关闭进行中的通话弹窗
+    callEndTick.value++
+  }
+
   const ctx: ChatContext = {
     conversations,
     friendRequests,
@@ -1771,12 +2458,15 @@ export function useChatController() {
       return activeId.value
     },
     getMyId,
-    resolveMemberName: memberNameOf,
+    // 处理器侧的昵称解析走全量兜底链（群成员 → 好友 → 会话），不只看群成员缓存
+    resolveMemberName: resolveUserName,
     scrollToBottom,
     sortConversations,
     loadFriends,
     loadChats,
     upsertConversation,
+    onIncomingCall,
+    onCallEnded,
   }
 
   const handlers = createEventHandlers()
@@ -1872,17 +2562,25 @@ export function useChatController() {
   return {
     // 状态
     currentUser,
+    /** 当前登录用户 id（凭据优先、store 兜底）。群通话选人时要据此排除自己 */
+    getMyId,
     conversations,
     filteredConversations,
     activeId,
     activeConversation,
     hasActiveConversation,
+    // RTC 来电
+    incomingCall,
+    showIncomingCall,
+    incomingCaller,
+    callEndTick,
     search,
     composerRef,
     composerEmpty,
     mentionMembers,
     canMentionAll,
     memberNameOf,
+    resolveUserName,
     messageListRef,
     // @我 浮动跳转
     showAtJump,
@@ -1892,6 +2590,20 @@ export function useChatController() {
     replyTarget,
     startReply,
     cancelReply,
+    // 转发（多选）
+    forwardMode,
+    forwardSelectedIds,
+    forwardSelectedCount,
+    showForwardPick,
+    forwardTargetIds,
+    forwarding,
+    startForward,
+    toggleForwardSelect,
+    cancelForward,
+    openForwardPick,
+    closeForwardPick,
+    toggleForwardTarget,
+    confirmForward,
     jumpToQuote,
     showNotifications,
     showEmoji,
@@ -1965,10 +2677,57 @@ export function useChatController() {
     openMyProfile,
     closeMyProfile,
     copyUserNo,
+    // 钱包
+    showWallet,
+    walletLoading,
+    walletLoadingMore,
+    walletHasMore,
+    walletBalance,
+    walletRecords,
+    walletCreated,
+    walletPassword,
+    walletPasswordConfirm,
+    walletIniting,
+    submitInitWallet,
+    openWallet,
+    closeWallet,
+    loadMoreWallet,
+    withdrawWallet,
+    // 充值（密钥兑换）
+    showRecharge,
+    rechargeSecretKey,
+    rechargeRedeeming,
+    openRecharge,
+    closeRecharge,
+    submitRecharge,
+    // 红包
+    showRedPacket,
+    packetIsGroup,
+    packetAmount,
+    packetCount,
+    packetBlessing,
+    packetPassword,
+    packetSending,
+    openRedPacket,
+    closeRedPacket,
+    sendRedPacket,
+    // 红包详情 / 领取
+    showPacketDetail,
+    packetDetailCover,
+    packetDetailLoading,
+    packetGrabbing,
+    packetDetail,
+    packetDetailBlessing,
+    packetDetailSender,
+    onRedPackClick,
+    viewPacketDetail,
+    grabRedPacket,
+    closePacketDetail,
     // 群信息 / 群成员
     showGroupInfo,
     groupMembers,
     loadingMembers,
+    fetchGroupMembers,
     canManageMembers,
     isCreator,
     openGroupInfo,

@@ -1,5 +1,6 @@
 import type { Conversation, FriendRequest } from '@/entity'
 import type { LinkChatInfoVO } from '@/model/entity/LinkChatInfoVO'
+import type { LinkRTCCall } from '@/model/entity/LinkRTCCall'
 
 /**
  * 聊天页共享上下文：WebSocket 事件处理器（LinkXxxEventHandler）借此读写聊天页状态，
@@ -42,4 +43,15 @@ export interface ChatContext {
    * 不会清除其他会话，与整表刷新的 loadChats 区分。
    */
   upsertConversation(vo: LinkChatInfoVO): void | Promise<void>
+
+  /**
+   * 收到对端来电（RTCEventType.CALL）：弹出「接受/拒绝」框。
+   * 由控制层驱动来电弹窗的显隐与数据。
+   */
+  onIncomingCall(call: LinkRTCCall): void
+
+  /**
+   * 通话结束（收到对端 CANCEL / HANG_UP）：由控制层关闭来电框与通话弹窗。
+   */
+  onCallEnded(): void
 }

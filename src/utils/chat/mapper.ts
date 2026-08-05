@@ -3,13 +3,32 @@ import type { StoredSession } from '@/tcp/sessionStore'
 import type { LinkChatInfoVO } from '@/model/entity/LinkChatInfoVO'
 import type { LinkDefaultMessageVO } from '@/model/entity/LinkDefaultMessageVO'
 import type { Message } from '@/entity'
+import { MessageType } from '@/enum/MessageType'
 import { formatTime } from './time'
-import { extractImage, extractNotice, extractQuote, extractText, extractVideo, kindOfType } from './message'
+import {
+  extractImage,
+  extractNotice,
+  extractQuote,
+  extractRedPack,
+  extractRtcCall,
+  extractText,
+  extractVideo,
+  kindOfType,
+} from './message'
+import { extractSystem } from './system'
 import { extractMentions } from './mention'
 
-/** 未读数：以 lastMsgSeq - lastReadSeq 推导（owner 私有），负数归零 */
+/**
+ * 未读数：以 lastMsgSeq - lastReadSeq 推导（owner 私有），负数归零。
+ *
+ * 两个位点都可能不是有效数字（后端未下发该字段 → undefined，或被 Math.max(undefined, n)
+ * 污染成 NaN）。NaN 一旦进来，未读数就是 NaN，而 `v-if="conv.unread"` 判定 NaN 为假，
+ * 表现就是「消息收到了、摘要也更新了，红色角标却永远不出现」。故这里统一按 0 兜底。
+ */
 export function unreadOf(lastMsgSeq: number, lastReadSeq: number): number {
-  return Math.max(0, (lastMsgSeq ?? 0) - (lastReadSeq ?? 0))
+  const last = Number.isFinite(lastMsgSeq) ? lastMsgSeq : 0
+  const read = Number.isFinite(lastReadSeq) ? lastReadSeq : 0
+  return Math.max(0, last - read)
 }
 
 /** 把入库的消息记录映射成 UI 气泡 */
@@ -27,11 +46,18 @@ export function toUiMessage(rec: StoredMessage, id: number): Message {
     imageHeight: rec.imageHeight,
     videoUrl: rec.videoUrl,
     notice: rec.notice,
+    system: rec.system,
+    rtc: rec.rtc,
+    redPack: rec.redPack,
     mentions: rec.mentions,
     mentionAll: rec.mentionAll,
     quote: rec.quote,
     time: formatTime(rec.timestamp),
-    kind: rec.kind,
+    // 系统消息在本功能上线前是按普通文本入库的（kind='text' 且 text 为空），
+    // 那些老记录会渲染成一个看不见的空气泡；这里按 type 兜底纠正成 'system'，
+    // 走居中展示分支（无 system 数据时整条不占位）。其余类型仍以入库的 kind 为准
+    // （'file' 没有对应的 MessageType，不能统一由 kindOfType 反推）。
+    kind: rec.type === MessageType.SYSTEM_MESSAGE ? 'system' : rec.kind,
     status: rec.fromMe ? 'sent' : undefined,
   }
 }
@@ -42,6 +68,9 @@ export function voToStored(vo: LinkDefaultMessageVO, myId: string): StoredMessag
   const img = extractImage(vo.type, vo.data)
   const video = extractVideo(vo.type, vo.data)
   const notice = extractNotice(vo.type, vo.data)
+  const system = extractSystem(vo.type, vo.data)
+  const rtc = extractRtcCall(vo.type, vo.data)
+  const redPack = extractRedPack(vo.type, vo.data)
   const { mentions, mentionAll } = extractMentions(vo.type, vo.data)
   return {
     id: vo.id,
@@ -58,6 +87,9 @@ export function voToStored(vo: LinkDefaultMessageVO, myId: string): StoredMessag
     imageHeight: img.height,
     videoUrl: video.url,
     notice,
+    system,
+    rtc,
+    redPack,
     mentions,
     mentionAll,
     quote: extractQuote(vo.quote),

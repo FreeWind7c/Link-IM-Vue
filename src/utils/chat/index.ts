@@ -15,11 +15,26 @@ export {
   extractVideo,
   extractNotice,
   extractQuote,
+  extractRtcCall,
+  extractRedPack,
+  redPackStatusText,
+  redPackSummaryOf,
+  redPackSummaryOfRaw,
+  isRedPackOngoing,
+  isRedPackGrabbedBy,
+  canGrabRedPack,
+  formatCallDuration,
+  rtcMediaLabel,
+  rtcTextOf,
+  rtcSummaryOf,
+  rtcSummaryOfRaw,
   isQuotableType,
   noticeLinesOf,
   noticeSummaryOf,
   readImageSize,
 } from './message'
+export { extractSystem, extractGrabRedPacket, systemTextOf, systemSummaryOfRaw } from './system'
+export type { SystemRenderOpts, GrabRedPacketRef } from './system'
 export { unreadOf, toUiMessage, voToStored, voToSession, mergeServerSession, mergeAtList } from './mapper'
 export {
   MENTION_ALL_NAME,

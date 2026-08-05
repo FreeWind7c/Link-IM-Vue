@@ -23,6 +23,7 @@ const emit = defineEmits<{
   (e: 'add-friend'): void
   (e: 'new-friends'): void
   (e: 'group-chat'): void
+  (e: 'wallet'): void
   (e: 'logout'): void
   (e: 'select', id: string): void
   (e: 'avatar-click'): void
@@ -49,6 +50,7 @@ const emit = defineEmits<{
         @add-friend="emit('add-friend')"
         @new-friends="emit('new-friends')"
         @group-chat="emit('group-chat')"
+        @wallet="emit('wallet')"
         @logout="emit('logout')"
       />
     </div>

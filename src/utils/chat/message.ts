@@ -1,5 +1,15 @@
 import { MessageType } from '@/enum/MessageType'
-import type { Conversation, MessageKind, MessageQuote, NoticeInfo, NoticeUser } from '@/entity'
+import { RtcCallStatus, RtcMediaType } from '@/model/entity/LinkRTCCall'
+import { RedPackStatus } from '@/model/data'
+import type {
+  Conversation,
+  MessageKind,
+  MessageQuote,
+  NoticeInfo,
+  NoticeUser,
+  RedPackInfo,
+  RtcCallInfo,
+} from '@/entity'
 
 /** 生成消息唯一 id（时间戳 + 随机后缀） */
 export function genMessageId(): string {
@@ -29,7 +39,9 @@ export function summaryOf(kind: MessageKind | undefined, text: string): string {
       ? '[视频]'
       : kind === 'file'
         ? '[文件] ' + text
-        : text
+        : kind === 'redpack'
+          ? '[红包]'
+          : text
 }
 
 /** 根据业务消息类型（MessageType）映射成展示用 kind */
@@ -40,7 +52,13 @@ export function kindOfType(type: number): MessageKind {
       ? 'video'
       : type === MessageType.NOTICE_MESSAGE
         ? 'notice'
-        : 'text'
+        : type === MessageType.SYSTEM_MESSAGE
+          ? 'system'
+          : type === MessageType.RTC_CALL_MESSAGE
+            ? 'rtc'
+            : type === MessageType.RED_PACK_MESSAGE
+              ? 'redpack'
+              : 'text'
 }
 
 /**
@@ -82,6 +100,10 @@ export function extractText(type: number, data: unknown): string {
     const n = noticePayload(data)
     return typeof n.text === 'string' ? n.text : ''
   }
+  // 通话记录：按 mediaType + status（+ 时长）拼文案，如「[语音通话] 未接通」
+  if (type === MessageType.RTC_CALL_MESSAGE) {
+    return rtcSummaryOf(extractRtcCall(type, data))
+  }
   const d = normalizeData(data)
   // 文本类：data.content
   if (typeof d.content === 'string' && d.content) return d.content
@@ -122,18 +144,210 @@ export function extractVideo(type: number, data: unknown): { url?: string } {
 }
 
 /**
- * 不允许被引用的消息类型：语音（1004）、红包（1005）以及后端约定的转账等。
+ * 从红包消息 data 体（RedPackData）提取封面数据，非红包返回 undefined。
+ * 封面只用 blessing + status 渲染；packetId 是点开时查详情的入参，
+ * 缺了它这条红包点开也拉不到详情（后端老数据兜底为空串，UI 侧会提示）。
+ */
+export function extractRedPack(type: number, data: unknown): RedPackInfo | undefined {
+  if (type !== MessageType.RED_PACK_MESSAGE) return undefined
+  const d = normalizeData(data)
+  const num = (v: unknown): number => {
+    const n = typeof v === 'number' ? v : Number(v)
+    return Number.isFinite(n) ? n : 0
+  }
+  // 已领取人列表：Jackson 出的是 claimantIds，但若后端某条链路直接吐 Mongo 原始文档，
+  // 字段名会是 @Field 上的 claimant_ids，两个都收一下，缺失/非数组一律当空。
+  const ids = Array.isArray(d.claimantIds)
+    ? d.claimantIds
+    : Array.isArray(d.claimant_ids)
+      ? d.claimant_ids
+      : []
+  return {
+    packetId: typeof d.id === 'string' ? d.id : d.id != null ? String(d.id) : '',
+    // amount 是后端 BigDecimal，序列化后可能是数字也可能是字符串
+    amount: num(d.amount),
+    status: num(d.status),
+    blessing: typeof d.blessing === 'string' ? d.blessing : '',
+    totalCount: num(d.totalCount),
+    claimantIds: ids.filter((v) => v != null).map((v) => String(v)),
+  }
+}
+
+/**
+ * 我是否已领过这个红包。
+ *
+ * claimantIds 由后端在每次抢红包时 addToSet 维护，并随抢红包系统消息同步到端上；
+ * 老记录没有这个字段，一律按「没领过」处理（点开后仍以 get-red-packet 为准）。
+ */
+export function isRedPackGrabbedBy(info: RedPackInfo | undefined, myId: string): boolean {
+  if (!info || !myId) return false
+  return !!info.claimantIds?.includes(myId)
+}
+
+/**
+ * 红包封面的状态文案：
+ *  - 我已领过   → 「已领取」（优先于下面所有状态：我这份已到手，才是我最关心的事）
+ *  - 进行中(0) → 「领取红包」（未领完，点开可领）
+ *  - 已抢完(1) → 「已被领完」
+ *  - 已过期(2) → 「已过期」（未领取部分已退回发送方）
+ */
+export function redPackStatusText(status: number | undefined, grabbed = false): string {
+  if (grabbed) return '已领取'
+  switch (status) {
+    case RedPackStatus.FINISHED:
+      return '已被领完'
+    case RedPackStatus.EXPIRED:
+      return '已过期'
+    case RedPackStatus.ONGOING:
+    default:
+      return '领取红包'
+  }
+}
+
+/** 红包是否还能领（进行中）。已抢完 / 已过期只能看详情 */
+export function isRedPackOngoing(status: number | undefined): boolean {
+  return (status ?? RedPackStatus.ONGOING) === RedPackStatus.ONGOING
+}
+
+/**
+ * 我点这个红包该不该弹「开」的封面：别人发的 + 红包进行中 + 我还没领过。
+ * 三者缺一就直接进详情态。能不能领最终仍由后端裁定，这里只决定先开哪一屏。
+ */
+export function canGrabRedPack(
+  info: RedPackInfo | undefined,
+  myId: string,
+  fromMe: boolean,
+): boolean {
+  if (!info || fromMe) return false
+  return isRedPackOngoing(info.status) && !isRedPackGrabbedBy(info, myId)
+}
+
+/**
+ * 会话列表用的红包摘要，如「[红包] 恭喜发财」。无祝福语时只出「[红包]」。
+ */
+export function redPackSummaryOf(info: RedPackInfo | undefined): string {
+  const blessing = info?.blessing?.trim()
+  return blessing ? `[红包] ${blessing}` : '[红包]'
+}
+
+/**
+ * 会话列表摘要：后端把 RED_PACK_MESSAGE 的 lastMsgSummary 下发为 data 的 JSON 串时，
+ * 解析成「[红包] 恭喜发财」（与通知/通话记录的 *SummaryOfRaw 同理）；
+ * 若下发的已是现成文案（非 JSON），原样返回，空摘要兜底成「[红包]」。
+ */
+export function redPackSummaryOfRaw(summary: string): string {
+  const raw = (summary ?? '').trim()
+  if (!raw.startsWith('{')) return raw || '[红包]'
+  return redPackSummaryOf(extractRedPack(MessageType.RED_PACK_MESSAGE, raw))
+}
+
+/**
+ * 从通话记录消息 data 体（LinkRtcCallData）提取展示数据，非通话记录返回 undefined。
+ * status=挂断（2）且两端时间戳齐全时，用 endTime - startTime 算出通话秒数（duration）。
+ */
+export function extractRtcCall(type: number, data: unknown): RtcCallInfo | undefined {
+  if (type !== MessageType.RTC_CALL_MESSAGE) return undefined
+  const d = normalizeData(data)
+  const num = (v: unknown): number => {
+    const n = typeof v === 'number' ? v : Number(v)
+    return Number.isFinite(n) ? n : 0
+  }
+  const startTime = num(d.startTime)
+  const endTime = num(d.endTime)
+  const status = num(d.status)
+  const info: RtcCallInfo = {
+    mediaType: num(d.mediaType),
+    status,
+    startTime,
+    endTime,
+  }
+  // 通话时长只在「挂断」且两端时间戳齐全、结束不早于开始时才有意义
+  if (status === RtcCallStatus.HANG_UP && startTime > 0 && endTime >= startTime) {
+    info.duration = Math.floor((endTime - startTime) / 1000)
+  }
+  return info
+}
+
+/**
+ * 通话时长格式化：满 1 小时输出 HH:mm:ss，不满 1 小时只输出 mm:ss。
+ * 负数/非法值按 0 处理（00:00）。
+ */
+export function formatCallDuration(seconds: number | undefined): string {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
+}
+
+/** 通话记录的媒体类型文案：语音通话 / 视频通话 */
+export function rtcMediaLabel(mediaType: number | undefined): string {
+  return mediaType === RtcMediaType.VIDEO ? '' : ''
+}
+
+/**
+ * 通话记录气泡的状态文案：
+ *  - 未接通(0)  → 「未接通」
+ *  - 已接通(1)  → 「通话中」（通话尚未结束时的中间态）
+ *  - 挂断(2)    → 「通话时长 mm:ss / HH:mm:ss」（无有效时长时退化为「通话结束」）
+ *  - 拒绝(3)    → 「已拒绝」
+ *  - 已取消(4)  → 「已取消」（主叫在对方接听前主动取消）
+ *  - 未接听(5)  → 「未接听」（主叫呼叫超时自动取消）
+ */
+export function rtcTextOf(rtc: RtcCallInfo | undefined): string {
+  if (!rtc) return ''
+  switch (rtc.status) {
+    case RtcCallStatus.UNCONNECTED:
+      return '未接通'
+    case RtcCallStatus.REJECTED:
+      return '已拒绝'
+    case RtcCallStatus.CANCELED:
+      return '已取消'
+    case RtcCallStatus.UNANSWERED:
+      return '未接听'
+    case RtcCallStatus.CONNECTED:
+      return '通话中'
+    case RtcCallStatus.HANG_UP:
+      return rtc.duration != null ? `通话时长 ${formatCallDuration(rtc.duration)}` : '通话结束'
+    default:
+      return ''
+  }
+}
+
+/** 会话列表用的通话记录摘要，如「[语音通话] 未接通」 */
+export function rtcSummaryOf(rtc: RtcCallInfo | undefined): string {
+  if (!rtc) return '[通话]'
+  return `[${rtcMediaLabel(rtc.mediaType)}] ${rtcTextOf(rtc)}`.trim()
+}
+
+/**
+ * 会话列表摘要：后端把 RTC_CALL_MESSAGE 的 lastMsgSummary 下发为 data 的 JSON 串时，
+ * 解析成「[语音通话] 未接通」这类展示文案（与通知消息的 noticeSummaryOf 同理）；
+ * 若后端直接下发的是现成文案（非 JSON），原样返回，避免被解析成默认的「未接通」。
+ */
+export function rtcSummaryOfRaw(summary: string): string {
+  const raw = (summary ?? '').trim()
+  if (!raw.startsWith('{')) return raw
+  return rtcSummaryOf(extractRtcCall(MessageType.RTC_CALL_MESSAGE, raw))
+}
+
+/**
+ * 不允许被引用的消息类型：语音（1004）、红包（1005）、通话记录（1007）
+ * 以及后端约定的转账等。
  * 这些类型的气泡不展示「引用」入口（后端也会校验，前端先拦一道体验更好）。
  */
 const NON_QUOTABLE_TYPES = new Set<number>([
   MessageType.VOICE_MESSAGE,
   MessageType.RED_PACK_MESSAGE,
+  MessageType.RTC_CALL_MESSAGE,
 ])
 
-/** 某业务消息类型是否允许被引用（通知消息不可引用，语音/红包/转账不可引用） */
+/** 某业务消息类型是否允许被引用（通知/系统消息不可引用，语音/红包/转账不可引用） */
 export function isQuotableType(type: number | undefined): boolean {
   if (type == null) return false
   if (type === MessageType.NOTICE_MESSAGE) return false
+  if (type === MessageType.SYSTEM_MESSAGE) return false
   return !NON_QUOTABLE_TYPES.has(type)
 }
 

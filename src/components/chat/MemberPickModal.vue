@@ -14,6 +14,8 @@ defineProps<{
   members: LinkGroupMemberVO[]
   selectedIds: string[]
   busy: boolean
+  /** 成员列表拉取中：先显示占位，避免空列表被误读成「群里没人」 */
+  loading?: boolean
   /** 列表为空时的占位文案 */
   emptyText?: string
 }>()
@@ -62,13 +64,14 @@ const emit = defineEmits<{
           <div class="friend-pick-name">{{ m.nickname || m.userId }}</div>
         </li>
       </ul>
+      <div v-else-if="loading" class="friend-pick-empty">加载中…</div>
       <div v-else class="friend-pick-empty">{{ emptyText || '没有可选成员' }}</div>
 
       <div class="group-chat-footer">
         <span class="group-chat-count">已选 {{ selectedIds.length }} 人</span>
         <button
           class="group-chat-btn"
-          :disabled="selectedIds.length < 1 || busy"
+          :disabled="selectedIds.length < 1 || busy || loading"
           @click="emit('confirm')"
         >
           {{ busy ? '处理中…' : confirmText }}

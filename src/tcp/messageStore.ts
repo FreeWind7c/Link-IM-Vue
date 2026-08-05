@@ -30,7 +30,7 @@ export interface StoredMessage {
   /** 消息状态 */
   state: number
   /** 展示用类型 */
-  kind: 'text' | 'image' | 'video' | 'file' | 'notice'
+  kind: 'text' | 'image' | 'video' | 'file' | 'notice' | 'system' | 'rtc' | 'redpack'
   /** 展示用文本 */
   text: string
   /** 图片消息：文件 url（kind === 'image' 时有效） */
@@ -43,6 +43,16 @@ export interface StoredMessage {
   videoUrl?: string
   /** 通知消息：入群通知数据（kind === 'notice' 时有效） */
   notice?: import('@/entity').NoticeInfo
+  /** 系统消息：action + 原始数据体（kind === 'system' 时有效），渲染时按 action 分派 */
+  system?: import('@/entity').SystemInfo
+  /** 通话记录消息：语音/视频通话数据（kind === 'rtc' 时有效） */
+  rtc?: import('@/entity').RtcCallInfo
+  /**
+   * 红包消息：红包封面数据（kind === 'redpack' 时有效）。
+   * status 是入库那一刻的快照，之后由 UPDATE_RED_PACKET(1022) 推送刷新；
+   * 点开时仍以 get-red-packet 返回的详情为准。
+   */
+  redPack?: import('@/entity').RedPackInfo
   /** 文本消息 @提及：结构化列表（name 为昵称快照，渲染兜底用） */
   mentions?: import('@/model/data').LinkMention[]
   /** 文本消息是否 @全体 */

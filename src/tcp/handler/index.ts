@@ -6,6 +6,9 @@ import { LinkAddFriendEventHandler } from './LinkAddFriendEventHandler'
 import { LinkApproveFriendEventHandler } from './LinkApproveFriendEventHandler'
 import { LinkRemoveGroupMemberEventHandler } from './LinkRemoveGroupMemberEventHandler'
 import { LinkJoinGroupEventHandler } from './LinkJoinGroupEventHandler'
+import { LinkSingleForwardEventHandler } from './LinkSingleForwardEventHandler'
+import { LinkRtcCallEventHandler } from './LinkRtcCallEventHandler'
+import { LinkUpdateRedPacketEventHandler } from './LinkUpdateRedPacketEventHandler'
 
 export type { LinkEventHandler } from './LinkEventHandler'
 export type { ChatContext } from './ChatContext'
@@ -16,6 +19,9 @@ export { LinkAddFriendEventHandler } from './LinkAddFriendEventHandler'
 export { LinkApproveFriendEventHandler } from './LinkApproveFriendEventHandler'
 export { LinkRemoveGroupMemberEventHandler } from './LinkRemoveGroupMemberEventHandler'
 export { LinkJoinGroupEventHandler } from './LinkJoinGroupEventHandler'
+export { LinkSingleForwardEventHandler } from './LinkSingleForwardEventHandler'
+export { LinkRtcCallEventHandler } from './LinkRtcCallEventHandler'
+export { LinkUpdateRedPacketEventHandler } from './LinkUpdateRedPacketEventHandler'
 
 /**
  * 全部事件处理器实例。useChatController 据此把每个处理器订阅到 tcpClient
@@ -30,5 +36,8 @@ export function createEventHandlers(): LinkEventHandler[] {
     new LinkApproveFriendEventHandler(),
     new LinkRemoveGroupMemberEventHandler(),
     new LinkJoinGroupEventHandler(),
+    new LinkSingleForwardEventHandler(),
+    new LinkRtcCallEventHandler(),
+    new LinkUpdateRedPacketEventHandler(),
   ]
 }

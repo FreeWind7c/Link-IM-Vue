@@ -19,13 +19,20 @@ defineProps<{
   resolveName?: (userId: string) => string | undefined
   /** 当前高亮的消息本地 id（@我 浮动跳转 / 引用跳转定位到的那条） */
   highlightMsgId?: number | null
+  /** 转发多选模式：气泡显示勾选框、点击切换选中 */
+  selectMode?: boolean
+  /** 已勾选待转发的消息本地 id 集合 */
+  selectedIds?: Set<number>
 }>()
 
 const emit = defineEmits<{
   (e: 'set-list-el', el: HTMLElement | null): void
   (e: 'mention-click', userId: string): void
   (e: 'reply', msg: Message): void
+  (e: 'forward', msg: Message): void
   (e: 'quote-click', msg: Message): void
+  (e: 'toggle-select', msg: Message): void
+  (e: 'redpack-click', msg: Message): void
 }>()
 </script>
 
@@ -39,9 +46,14 @@ const emit = defineEmits<{
       :me-avatar="meAvatar"
       :resolve-name="resolveName"
       :highlighted="msg.id === highlightMsgId"
+      :select-mode="selectMode"
+      :selected="!!selectedIds?.has(msg.id)"
       @mention-click="emit('mention-click', $event)"
       @reply="emit('reply', $event)"
+      @forward="emit('forward', $event)"
       @quote-click="emit('quote-click', $event)"
+      @toggle-select="emit('toggle-select', $event)"
+      @redpack-click="emit('redpack-click', $event)"
     />
 
     <!-- 对方正在输入 -->

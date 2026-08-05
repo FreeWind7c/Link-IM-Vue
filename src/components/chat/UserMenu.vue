@@ -13,6 +13,7 @@ const emit = defineEmits<{
   (e: 'add-friend'): void
   (e: 'new-friends'): void
   (e: 'group-chat'): void
+  (e: 'wallet'): void
   (e: 'logout'): void
 }>()
 
@@ -87,6 +88,19 @@ function close() {
         </svg>
         联系人
         <span v-if="pendingFriendCount" class="item-badge">{{ pendingFriendCount }}</span>
+      </button>
+      <button class="menu-item" @click="emit('wallet')">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M3 8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2m-16 0v10a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-3m-4-4h5v4h-5a2 2 0 0 1 0-4Z"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        钱包
       </button>
       <div class="menu-divider"></div>
       <button class="menu-item danger" @click="emit('logout')">

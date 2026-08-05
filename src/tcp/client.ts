@@ -11,6 +11,14 @@ import { getAuthCredentials } from '@/tcp/auth'
 
 export type SocketStatus = 'connecting' | 'open' | 'closing' | 'closed' | 'reconnecting'
 
+/**
+ * 重连前置校验的结果：
+ *  - 'ok'    校验通过，发起本次重连；
+ *  - 'retry' 这次说不准（网络还没恢复、接口报错），不连，但按退避继续排下一次；
+ *  - 'stop'  确定不该再连（登录态已失效），彻底停止重连。
+ */
+export type ReconnectDecision = 'ok' | 'retry' | 'stop'
+
 /** 通用消息结构，按需与后端约定 */
 export interface SocketMessage<T = unknown> {
   type: string
@@ -50,6 +58,12 @@ export interface TcpClientOptions {
    * 可返回 Promise，client 会等其完成后再开始心跳。
    */
   onOpen?: (client: TcpClient) => void | Promise<void>
+  /**
+   * 重连前的校验钩子。每次「准备发起重连」时调用（首次 connect() 不走这里）。
+   * 用于在重连前先确认登录态还有效，避免拿废 token 连上去反而把别的端顶掉。
+   * 返回值语义见 {@link ReconnectDecision}。
+   */
+  beforeReconnect?: (client: TcpClient) => ReconnectDecision | Promise<ReconnectDecision>
 }
 
 type HeartbeatPayload = SocketMessage | string | ArrayBuffer | ArrayBufferView<ArrayBuffer>
@@ -92,6 +106,7 @@ export class TcpClient {
       maxMissedHeartbeats: 3,
       heartbeatMessage: { type: 'ping' },
       onOpen: () => {},
+      beforeReconnect: () => 'ok',
       ...options,
     }
   }
@@ -164,6 +179,15 @@ export class TcpClient {
   /** 发送二进制帧（PackData 等），等价于 send(ArrayBuffer) */
   sendBinary(buffer: ArrayBuffer | ArrayBufferView<ArrayBuffer>): boolean {
     return this.send(buffer)
+  }
+
+  /**
+   * 丢弃尚未发出的缓冲帧。
+   * 登出/被顶下线时必须调用：否则这些帧会一直躺在队列里，等下次连上（可能已是
+   * 另一个账号）时被 flushQueue 补发出去，造成串号。
+   */
+  clearSendQueue(): void {
+    this.sendQueue = []
   }
 
   private normalize(
@@ -406,7 +430,45 @@ export class TcpClient {
     )
 
     this.setStatus('reconnecting')
-    this.reconnectTimer = setTimeout(() => this.connect(), delay)
+    this.reconnectTimer = setTimeout(() => void this.tryReconnect(), delay)
+  }
+
+  /**
+   * 退避时间到，真正发起重连前先过一遍 beforeReconnect 校验。
+   * 只有明确通过才连；说不准就按退避重排；确定失效就彻底停下。
+   */
+  private async tryReconnect() {
+    this.reconnectTimer = null
+
+    let decision: ReconnectDecision = 'ok'
+    try {
+      decision = await this.options.beforeReconnect(this)
+    } catch (err) {
+      // 校验本身抛错：当作「说不准」，不连但继续排队重试。
+      // 绝不能在这里放行——网络刚恢复时校验失败的概率最高，一旦放行就会拿着可能已作废的
+      // token 连上去，把别处新登录的那一端顶掉。
+      console.error('[TcpClient] 重连前校验出错，稍后重试：', err)
+      decision = 'retry'
+    }
+
+    if (decision === 'stop') {
+      console.warn('[TcpClient] 重连前校验判定登录态失效，停止重连')
+      this.setStatus('closed')
+      return
+    }
+
+    if (decision === 'retry') {
+      // 校验期间可能已被主动关闭（如已走下线清理），那就别再排了
+      if (this.manualClose) return
+      console.warn('[TcpClient] 重连前校验暂不可用，按退避重排下一次')
+      this.scheduleReconnect()
+      return
+    }
+
+    // 校验是异步的，这期间可能已被主动关闭或已经连上
+    if (this.manualClose || this.isConnected) return
+
+    this.connect()
   }
 
   private clearTimers() {
@@ -443,6 +505,15 @@ export const tcpClient = new TcpClient({
     const frame = encodePackJson(EventType.LOGIN, cred)
     client.sendBinary(frame)
     console.log('[认证] 已发送 LOGIN 帧，userId =', cred.userId)
+  },
+  // 重连前置校验：息屏/切后台期间服务端登录态可能已经没了（心跳超时被摘、被顶下线、
+  // token 过期），此时本地 token 已是废的。所以每次重连**之前**先用 HTTP 问一次服务端，
+  // 失效就直接清数据回登录页、不再连；有效才真正发起 WebSocket 连接。
+  // 用动态 import 而非顶部静态导入：forceOffline 的依赖链里有模块反过来引用本文件，
+  // 静态导入会形成循环依赖。
+  beforeReconnect: async (client) => {
+    const { verifyTokenOrOffline } = await import('@/tcp/forceOffline')
+    return verifyTokenOrOffline(client)
   },
   // 后端读空闲 6s 触发一次、累计 3 次(18s)无读事件判定心跳死亡。
   // 前端每 5s 发一帧 HEARTBEAT，小于 6s 读空闲 → 后端正常情况下空闲计数不累积。

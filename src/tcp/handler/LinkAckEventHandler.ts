@@ -44,11 +44,13 @@ export class LinkAckEventHandler implements LinkEventHandler {
     if (bubble) bubble.seq = ack.seq
     if (filled) sortMessagesBySeq(conv)
 
-    conv.lastMsgSeq = Math.max(conv.lastMsgSeq, ack.seq)
+    conv.lastMsgSeq = Math.max(Number.isFinite(conv.lastMsgSeq) ? conv.lastMsgSeq : 0, ack.seq)
     // lastReadSeq 取最大值保证单调递增：一次发多条（图片+文字）时多个 ACK 可能乱序到达，
     // 若直接赋值会被较小的 seq 回退，导致 lastMsgSeq > lastReadSeq 冒出「假未读」。
     // 自己发出的消息天然已读，位点只进不退。
-    conv.lastReadSeq = Math.max(conv.lastReadSeq, ack.seq)
+    // 位点先按 0 兜底再取 max：位点为 undefined 时 Math.max(undefined, seq) 会算出 NaN，
+    // 之后这个会话的未读数恒为 NaN，收到别人消息也不再冒红色角标。
+    conv.lastReadSeq = Math.max(Number.isFinite(conv.lastReadSeq) ? conv.lastReadSeq : 0, ack.seq)
     conv.unread = unreadOf(conv.lastMsgSeq, conv.lastReadSeq)
 
     // 用刚发出的这条消息刷新会话最后一条摘要/时间

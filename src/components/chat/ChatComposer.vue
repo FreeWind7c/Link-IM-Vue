@@ -34,6 +34,9 @@ const emit = defineEmits<{
   (e: 'trigger-image'): void
   (e: 'trigger-video'): void
   (e: 'trigger-file'): void
+  (e: 'red-packet'): void
+  (e: 'voice-call'): void
+  (e: 'video-call'): void
   (e: 'remove-pending', key: string): void
   (e: 'cancel-reply'): void
   (e: 'send'): void
@@ -63,6 +66,9 @@ defineExpose({
       <button class="tool-btn" title="图片" :disabled="disabled" @click="emit('trigger-image')">🖼️</button>
       <button class="tool-btn" title="视频" :disabled="disabled" @click="emit('trigger-video')">🎬</button>
       <button class="tool-btn" title="文件" :disabled="disabled" @click="emit('trigger-file')">📎</button>
+      <button class="tool-btn" title="红包" :disabled="disabled" @click="emit('red-packet')">🧧</button>
+      <button class="tool-btn" title="语音通话" :disabled="disabled" @click="emit('voice-call')">📞</button>
+      <button class="tool-btn" title="视频通话" :disabled="disabled" @click="emit('video-call')">📹</button>
 
       <!-- 表情面板 -->
       <div v-if="showEmoji && !disabled" class="emoji-panel">

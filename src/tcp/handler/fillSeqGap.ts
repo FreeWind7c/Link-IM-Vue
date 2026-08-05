@@ -27,7 +27,9 @@ export async function fillSeqGap(
   ctx: ChatContext,
   logTag: string,
 ): Promise<boolean> {
-  const from = conv.lastMsgSeq ?? 0
+  // 位点非有效数字（后端未下发 / 被 NaN 污染）时按 0 起算，否则 NaN 参与比较会误判成「有空洞」，
+  // 每条消息都去请求一次 complete-message，且 from=NaN 传给后端。
+  const from = Number.isFinite(conv.lastMsgSeq) ? conv.lastMsgSeq : 0
   // 无空洞（连续 / 重复 / 乱序旧消息）直接返回
   if (incomingSeq - from <= 1) return false
   console.log(`[${logTag}] 检测到 seq 空洞：本地=${from} 收到=${incomingSeq}，触发补洞`)
