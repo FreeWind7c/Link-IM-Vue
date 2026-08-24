@@ -25,6 +25,7 @@ import { trtcManager } from '@/tcp/rtc/trtcManager'
 import { clearAuthCredentials, getAuthCredentials } from '@/tcp/auth'
 import { clearSessions } from '@/tcp/sessionStore'
 import { clearMessages } from '@/tcp/messageStore'
+import { clearRedPackets } from '@/tcp/redPacketDB'
 import { clearAcks } from '@/tcp/ackStore'
 import { verifySurvivalStatus } from '@/api/user'
 import { detectPlatform } from '@/model/enum/platform'
@@ -32,6 +33,7 @@ import { userStore } from '@/store/user'
 import { chatStore } from '@/store/chat'
 import { friendStore } from '@/store/friend'
 import { ACTIVE_CONV_KEY } from '@/composables/useChatController'
+import { clearAllBrowserData } from '@/utils/clearBrowserData'
 
 /** 顶号下线的默认提示文案 */
 const DEFAULT_REASON = '你的账号已在其他设备登录，当前设备已下线'
@@ -51,43 +53,48 @@ let offlining = false
  *
  * 主动登出与被顶下线共用这一份，避免两边各清一半、日后加了新缓存只改到一处。
  *
- * 先做同步清理（断连 + Pinia + localStorage），再做异步清理（TRTC 登出 + IndexedDB）：
- * 这样调用方紧接着跳登录页时，路由守卫立刻就能看到「已登出」状态。
+ * 清理流程：
+ * 1. 断开长连接（同步）
+ * 2. 清空内存态（Pinia stores，同步）
+ * 3. 腾讯云 TRTC 登出（异步）
+ * 4. 清除所有浏览器数据：localStorage、sessionStorage、IndexedDB、Cache Storage（异步）
  *
  * @param client 长连接客户端（由调用方传入，避免与 client.ts 形成循环依赖）
  */
 export async function purgeLocalData(client: TcpClient): Promise<void> {
+  console.log('[退出登录] 开始清理本地数据...')
+
   // --- 同步部分 ---
   // 断开长连接：close() 内部会置 manualClose=true，因此不会触发自动重连；
   // 同时清掉未发出的缓冲帧，避免下次连上（可能是别的账号）被补发出去。
   client.clearSendQueue()
   client.close()
 
-  // 内存态（Pinia）。userStore().clear() 同时会移除 localStorage 的 token / userInfo。
+  // 内存态（Pinia）：清空所有 store
   userStore().clear()
   chatStore().clear()
   friendStore().clear()
 
-  // localStorage：认证凭据(userId/token) + 选中会话记录。
-  // 'rememberedUser'（记住账号）是纯输入便利、不含登录态，故保留。
-  clearAuthCredentials()
-  localStorage.removeItem(ACTIVE_CONV_KEY)
-
   // --- 异步部分 ---
-  // 腾讯云 IM 是第二条独立长连接，不显式登出会一直挂着，
-  // 下一个账号登录时会带着上一个人的 IM 登录态、接到本不该接的来电。
-  // IndexedDB 三张表（会话/消息/ACK）也一并清空，避免多账号串数据。
-  // 单项失败不阻断整体流程，用 allSettled 逐个兜底。
-  const tasks = ['TRTC 登出', '会话表', '消息表', 'ACK 表']
+  // 1. 腾讯云 IM：第二条独立长连接，不显式登出会一直挂着，
+  //    下一个账号登录时会带着上一个人的 IM 登录态、接到本不该接的来电。
+  // 2. 清除所有浏览器数据：localStorage、sessionStorage、IndexedDB、Cache Storage
+  //    确保彻底清除所有缓存，避免多账号串数据
+  const tasks = ['TRTC 登出', '清除所有浏览器数据']
   const results = await Promise.allSettled([
     trtcManager.destroy(),
-    clearSessions(),
-    clearMessages(),
-    clearAcks(),
+    clearAllBrowserData(),
   ])
+
   results.forEach((r, i) => {
-    if (r.status === 'rejected') console.warn(`[本地清理] ${tasks[i]}失败：`, r.reason)
+    if (r.status === 'rejected') {
+      console.error(`[退出登录] ${tasks[i]}失败：`, r.reason)
+    } else {
+      console.log(`[退出登录] ${tasks[i]}完成`)
+    }
   })
+
+  console.log('[退出登录] 本地数据清理完成')
 }
 
 /**

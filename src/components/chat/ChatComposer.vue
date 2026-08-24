@@ -49,6 +49,14 @@ function addEmoji(e: string) {
   inputRef.value?.insertText(e)
 }
 
+// 格式化文件大小
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
 // 暴露富文本操作给父级（控制器）：发送时序列化、清空、聚焦、光标处插入文本
 defineExpose({
   serialize: (): EditorPayload =>
@@ -97,12 +105,21 @@ defineExpose({
         </span>
         <button class="reply-preview-close" title="取消引用" @click="emit('cancel-reply')">×</button>
       </div>
-      <!-- 待发送媒体预览条（图片/视频，可与文字同时存在） -->
+      <!-- 待发送媒体预览条（图片/视频/文件，可与文字同时存在） -->
       <div v-if="pendingImages.length" class="pending-images">
-        <div v-for="m in pendingImages" :key="m.key" class="pending-image">
-          <video v-if="m.mediaKind === 'video'" :src="m.preview" muted></video>
-          <img v-else :src="m.preview" alt="待发送图片" />
-          <div v-if="m.mediaKind === 'video' && !m.uploading && !m.failed" class="pending-play">▶</div>
+        <div v-for="m in pendingImages" :key="m.key" class="pending-image" :class="{ 'pending-file': m.mediaKind === 'file' }">
+          <template v-if="m.mediaKind === 'file'">
+            <div class="pending-file-icon">📎</div>
+            <div class="pending-file-info">
+              <div class="pending-file-name">{{ m.fileName }}</div>
+              <div v-if="m.size" class="pending-file-size">{{ formatFileSize(m.size) }}</div>
+            </div>
+          </template>
+          <template v-else>
+            <video v-if="m.mediaKind === 'video'" :src="m.preview" muted></video>
+            <img v-else :src="m.preview" alt="待发送图片" />
+            <div v-if="m.mediaKind === 'video' && !m.uploading && !m.failed" class="pending-play">▶</div>
+          </template>
           <div v-if="m.uploading" class="pending-mask">上传中…</div>
           <div v-else-if="m.failed" class="pending-mask failed">失败</div>
           <button class="pending-remove" title="移除" @click="emit('remove-pending', m.key)">×</button>

@@ -107,6 +107,9 @@ export interface LinkRtcGroupCall {
   /** 会话 ID（群会话的 chatId，与群消息同一个会话） */
   chatId: string
 
+  /** 群 ID（群的实际 ID，与 chatId 不同） */
+  groupId: string
+
   /**
    * 本次通话的消息 ID，**贯穿整通通话的唯一标识**。
    * 由主叫生成，经 TRTC 的 userData 字段透传给所有被叫（见 {@link GroupCallUserData}），
@@ -157,6 +160,8 @@ export interface GroupCallUserData {
   messageId: string
   /** 群会话 ID */
   chatId: string
+  /** 群 ID */
+  groupId: string
   /** 媒体类型：0=语音 1=视频 */
   mediaType: number
 }

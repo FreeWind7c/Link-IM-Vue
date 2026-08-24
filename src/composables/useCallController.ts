@@ -8,17 +8,14 @@ import { RtcMediaType } from '@/model/entity/LinkRTCCall'
 import type { LinkGroupMemberVO } from '@/model/entity/LinkGroupMemberVO'
 
 /**
- * 通话控制器：按**会话类型**分流单聊与群聊通话。
+ * 通话控制器：统一管理单聊与群聊通话（都使用腾讯云 TRTC）。
  *
- * ── 为什么按会话类型而不是参与人数 ──
- * 单聊和群聊走的是两套完全独立的体系：
- *  - 单聊：自研 WebRTC，信令走我方 WebSocket（CALL/OFFER/ANSWER/CANDIDATE），
- *    后端是信令中枢，一对一点对点连接；
- *  - 群聊：腾讯云 TRTC，信令走腾讯云 IM 长连接，后端只做事后记账。
+ * ── 单聊与群聊的区别 ──
+ *  - 单聊：点通话直接发起，跳转到通话页拨号（1对1）；
+ *  - 群聊：先选成员，确认后跳转通话页拨号（1对多）。
  *
- * 二者的信令通道、媒体通道、状态模型都不同，不能混用。早期版本按「参与人数」
- * 判断（1 人走 WebRTC、多人走 TRTC）是错的：群里只选 1 个人发起，也应该是
- * 群通话（走 TRTC、记在群会话里、其他成员能看到通话记录），而不是退化成单聊。
+ * 两者都走腾讯云 TRTC，信令走腾讯云 IM 长连接，媒体流走 TRTC。
+ * 发起前都需要先调用 /start-call 获取 roomId。
  *
  * ── 群通话为什么要先选成员 ──
  * 群可能有几十上百人，不能一点按钮就全员振铃。所以群聊的流程是
@@ -70,9 +67,7 @@ export function useCallController() {
     groupCallSync.onIncoming(null)
   })
 
-  // ---------- 单聊通话（自研 WebRTC） ----------
-  const singleCallOpen = ref(false)
-  const singleCallConfig = ref<SingleCallConfig | null>(null)
+  // ---------- 单聊通话（TRTC，跳转独立页面） ----------
 
   // ---------- 群通话的成员选择 ----------
   /** 成员选择弹窗是否可见 */
@@ -87,6 +82,7 @@ export function useCallController() {
   const loadingMembers = ref(false)
   /** 本次通话所属的群会话 */
   const pendingChatId = ref('')
+  const pendingGroupId = ref('')
   const pendingGroupName = ref('')
 
   const pickTitle = computed(() =>
@@ -94,15 +90,42 @@ export function useCallController() {
   )
 
   /**
-   * 单聊：直接发起，无需选人。
+   * 单聊：直接跳转到通话页发起，无需选人。
+   *
+   * @param mode      语音 / 视频
+   * @param chatId    会话 ID
+   * @param peerId    对端用户 ID（单聊会话的 id 即对方 userId）
+   * @param peerName  对端用户名称
    */
-  function startSingleCall(config: SingleCallConfig) {
-    if (!config.peerId) {
-      console.error('[CallController] 单聊通话缺少对端 ID')
+  async function startSingleCall(
+    mode: CallMode,
+    chatId: string,
+    peerId: string,
+    peerName?: string,
+  ) {
+    if (!trtcManager.isInitialized()) {
+      const ok = await ensureTrtc()
+      if (!ok) {
+        message.error(trtcError.value ? `通话不可用：${trtcError.value}` : '通话初始化失败')
+        return
+      }
+    }
+    if (!chatId || !peerId) {
+      console.error('[CallController] 单聊通话缺少 chatId/peerId')
       return
     }
-    singleCallConfig.value = { ...config }
-    singleCallOpen.value = true
+
+    void router.push({
+      name: 'group-call',
+      query: {
+        role: 'caller',
+        mode,
+        chatId,
+        peerId, // 单聊特有：对端用户 ID
+        peerName: peerName || undefined,
+        type: 'single', // 标记为单聊
+      },
+    })
   }
 
   /**
@@ -146,6 +169,7 @@ export function useCallController() {
     pickedIds.value = []
     pendingMode.value = mode
     pendingChatId.value = chatId
+    pendingGroupId.value = groupId
     pendingGroupName.value = groupName ?? ''
     memberPickOpen.value = true
     loadingMembers.value = true
@@ -190,6 +214,7 @@ export function useCallController() {
         role: 'caller',
         mode: pendingMode.value,
         chatId: pendingChatId.value,
+        groupId: pendingGroupId.value,
         users: userIds.join(','),
         groupName: pendingGroupName.value || undefined,
       },
@@ -202,17 +227,9 @@ export function useCallController() {
     pickedIds.value = []
   }
 
-  function closeSingleCall() {
-    singleCallOpen.value = false
-    singleCallConfig.value = null
-  }
-
   return {
     // 单聊
-    singleCallOpen,
-    singleCallConfig,
     startSingleCall,
-    closeSingleCall,
 
     // 群通话成员选择（确认后跳 /group-call，界面不在聊天页）
     memberPickOpen,

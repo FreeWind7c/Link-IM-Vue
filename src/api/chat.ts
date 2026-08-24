@@ -4,6 +4,7 @@ import type { R } from '@/model/common/R'
 import type { LinkPullChatDTO } from '@/model/dto/LinkPullChatDTO'
 import type { LinkCreateChatDTO } from '@/model/dto/LinkCreateChatDTO'
 import type { LinkReportSessionDTO } from '@/model/dto/LinkReportSessionDTO'
+import type { LinkQueryChatDTO } from '@/model/dto/LinkQueryChatDTO'
 import type { LinkChatInfoVO } from '@/model/entity/LinkChatInfoVO'
 
 /**
@@ -28,4 +29,12 @@ export function createChat(dto: LinkCreateChatDTO): Promise<AxiosResponse<R>> {
  */
 export function reportSession(dto: LinkReportSessionDTO): Promise<AxiosResponse<R>> {
   return request.post('/chat/report-session', dto)
+}
+
+/**
+ * 查询单个会话。POST /api/chat/get-chat，请求体 LinkQueryChatDTO。
+ * 根据 chatId 查询会话详情，返回 LinkChatInfoVO（与 pull-chat 返回格式一致）。
+ */
+export function getChat(dto: LinkQueryChatDTO): Promise<AxiosResponse<R<LinkChatInfoVO>>> {
+  return request.post('/chat/get-chat', dto)
 }

@@ -10,18 +10,22 @@ export interface NoticeUser {
 
 /**
  * 群通知的展示数据（由 NOTICE_MESSAGE 的 data 体解析而来）。
- * 用通用结构兼容两种通知：
- *  - 入群（JoinGroupNoticeData，type=1）：operator=inviter，members=joinUsers；
- *  - 移除（RemoveGroupNoticeData，type=2）：operator=operationUser，members=removeUsers。
+ * 用通用结构兼容多种通知：
+ *  - 默认通知（DefaultNoticeData，type=1）：基础通知类型，text=通知文本；
+ *  - 入群（JoinGroupNoticeData，type=2）：operator=inviter，members=joinUsers；
+ *  - 移除（RemoveGroupNoticeData，type=3）：operator=operationUser，members=removeUsers；
+ *  - 创建群（CreateGroupNoticeData，type=4）：operator.id=creatorId。
  * 具体措辞由气泡 / 列表按「当前用户视角 + type」在渲染时决定。
  */
 export interface NoticeInfo {
-  /** 通知子类型：1=加入群聊，2=移除群成员 */
+  /** 通知子类型：1=默认通知，2=入群，3=移除，4=创建群 */
   type: number
-  /** 操作人：入群=邀请人，移除=操作人 */
+  /** 操作人：入群=邀请人，移除=操作人，创建群=创建者（只有id） */
   operator: NoticeUser
-  /** 涉及成员：入群=被邀请加入的成员，移除=被移除的成员 */
+  /** 涉及成员：入群=被邀请加入的成员，移除=被移除的成员，其他类型为空数组 */
   members: NoticeUser[]
+  /** 通知文本：type=1 时直接显示此字段内容 */
+  text?: string
 }
 
 /**
@@ -41,31 +45,43 @@ export interface SystemInfo {
 
 /**
  * 通话记录的展示数据（由 RTC_CALL_MESSAGE 的 data 体解析而来）。
- * 气泡按 mediaType 选图标（语音/视频）、按 status 出文案；
- * 挂断（status=2）时 duration 为 endTime - startTime 得到的通话秒数。
+ * 气泡按 mediaType 选图标（语音/视频）、按 status 出文案。
+ *
+ * 后端 TrtcCallStatusCode：
+ *  0 = NO_ANSWER (未接通)
+ *  1 = CANCEL (主动取消)
+ *  2 = REJECT (被动拒绝)
+ *  3 = CALL_ENDED (挂断，通话结束) - 展示 endTime - startTime 计算的通话时长
+ *
+ * 后端 mediaType：1=语音通话，2=视频通话
  */
 export interface RtcCallInfo {
-  /** 媒体类型：0=语音通话 1=视频通话（RtcMediaType） */
+  /** 媒体类型：1=语音通话 2=视频通话 */
   mediaType: number
-  /** 通话状态：0=未接通 1=已接通 2=挂断 3=拒绝 4=已取消 5=未接听（RtcCallStatus） */
+  /** 通话状态：0=未接通 1=主动取消 2=被动拒绝 3=挂断通话结束 */
   status: number
-  /** 接通时间（毫秒时间戳），未接通为 0 */
+  /** 开始时间（毫秒时间戳） */
   startTime: number
-  /** 结束时间（毫秒时间戳），未结束为 0 */
+  /** 结束时间（毫秒时间戳） */
   endTime: number
-  /** 通话时长（秒），仅挂断（status=2）且时间戳齐全时有值 */
+  /** 通话时长（秒），deprecated - 前端直接用 endTime - startTime 计算 */
   duration?: number
 }
 
 /**
  * 红包封面的展示数据（由 RED_PACK_MESSAGE 的 data 体 RedPackData 解析而来）。
- * 封面只展示祝福语 + 状态；packetId 用于点开时拉详情，totalCount 用于群聊「共 N 个」。
+ * 封面展示祝福语 + 状态；packetId 用于点开时拉详情，totalCount 用于群聊「共 N 个」。
+ * 包含完整的红包信息（静态 + 动态字段），直接从 message.data 渲染。
  */
 export interface RedPackInfo {
   /** 红包 id（RedPacket 主键 hex 串），查详情的入参 */
   packetId: string
-  /** 红包总金额（封面不展示，详情兜底用） */
-  amount: number
+  /** 红包总金额 */
+  totalAmount: number
+  /** 剩余可抢金额 */
+  remainAmount: number
+  /** 剩余可抢份数 */
+  remainCount: number
   /** 状态：0 进行中 1 已抢完 2 已过期退款 */
   status: number
   /** 祝福语 */
@@ -73,13 +89,10 @@ export interface RedPackInfo {
   /** 红包总份数（单聊恒为 1） */
   totalCount: number
   /**
-   * 已领取该红包的用户 id 列表（后端 claimant_ids，每抢一次 addToSet 并广播）。
+   * 已领取该红包的用户 id 列表。
    * 用于判断「我领过没有」，气泡据此显示「已领取」而不是「领取红包」。
-   *
-   * 可选：本功能上线前入库的老记录没有这一项，读取时一律按空数组兜底
-   * （统一走 isRedPackGrabbedBy，不要直接 .includes）。
    */
-  claimantIds?: string[]
+  claimantIds: string[]
 }
 
 /**
@@ -100,12 +113,25 @@ export interface Message {
   text: string
   /** 图片消息：文件 url（kind === 'image' 时有效） */
   imageUrl?: string
+  /**
+   * 图片消息：同一条消息里的全部图片 url（机器人会话专用，对应 BotMediaData.urls）。
+   * 普通会话一条消息一张图，不填；多于一张时气泡按九宫格铺开，imageUrl 仍是第一张。
+   */
+  imageUrls?: string[]
   /** 图片消息：宽（像素） */
   imageWidth?: number
   /** 图片消息：高（像素） */
   imageHeight?: number
   /** 视频消息：文件 url（kind === 'video' 时有效） */
   videoUrl?: string
+  /** 文件消息：文件 url（kind === 'file' 时有效） */
+  fileUrl?: string
+  /** 文件消息：文件名 */
+  fileName?: string
+  /** 文件消息：文件后缀（如 pdf, docx, zip） */
+  fileSuffix?: string
+  /** 文件消息：文件大小（字节） */
+  fileSize?: number
   /** 通知消息：入群通知数据（kind === 'notice' 时有效），气泡据此居中展示 */
   notice?: NoticeInfo
   /** 系统消息：action + 原始数据体（kind === 'system' 时有效），按 action 分派渲染，居中展示 */

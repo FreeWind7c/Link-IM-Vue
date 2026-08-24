@@ -11,7 +11,7 @@ import { PacketType } from '@/model/dto/LinkSendPacketDTO'
 import { flowToRecord, toAmount } from '@/utils/wallet'
 import { md5 } from '@/utils/md5'
 import { addFriend as addFriendApi, approveFriend } from '@/api/friend'
-import { createChat, reportSession } from '@/api/chat'
+import { createChat, reportSession, getChat } from '@/api/chat'
 import { createGroup, getGroupMembers, joinGroup, removeGroupMembers, addGroupAdministrators } from '@/api/group'
 import { pullMessage, completeMessage } from '@/api/message'
 import { uploadOss } from '@/api/oss'
@@ -32,9 +32,27 @@ import { getAuthCredentials } from '@/tcp/auth'
 import { userStore } from '@/store/user'
 import { friendStore } from '@/store/friend'
 import { chatStore } from '@/store/chat'
-import { AbstractMessage, LinkDefaultMessage, LinkGroupMessage } from '@/model/message'
-import { LinkData, LinkImageData, LinkTextData, LinkVideoData, LinkQuote, type LinkMention } from '@/model/data'
+import {
+  AbstractMessage,
+  LinkDefaultMessage,
+  LinkGroupMessage,
+  AIBotMessageDTO,
+  BotSenderType,
+} from '@/model/message'
+import {
+  LinkData,
+  LinkImageData,
+  LinkTextData,
+  LinkVideoData,
+  LinkFileData,
+  LinkQuote,
+  BotQuestionData,
+  BotAttachmentData,
+  BotAttachmentType,
+  type LinkMention,
+} from '@/model/data'
 import { MessageType } from '@/enum/MessageType'
+import { ChatSessionCategory } from '@/enum/ChatSessionCategory'
 import { appendMessage, loadMessagesByChat, type StoredMessage } from '@/tcp/messageStore'
 import {
   getAllSessions,
@@ -79,6 +97,7 @@ import {
   mergeServerSession,
 } from '@/utils/chat'
 import { createEventHandlers, type ChatContext } from '@/tcp/handler'
+import { globalMessageHandler } from '@/tcp/globalMessageHandler'
 import { applyRedPacketGrab } from '@/tcp/redPacketGrab'
 import type { LinkRTCCall } from '@/model/entity/LinkRTCCall'
 
@@ -170,8 +189,39 @@ export function useChatController() {
   // 表情面板候选
   const emojis = ['😀', '😂', '😊', '😍', '🤔', '👍', '🎉', '❤️', '🙏', '😭', '😎', '🔥', '✅', '💯', '👏', '🚀']
 
-  // 记录每个会话「对方正在输入」状态（key = 好友 userId）
+  // 记录每个会话「对方正在输入」状态（key = 好友 userId）；
+  // 机器人会话里复用成「AI 正在思考」的三点动画，从提问发出起亮到回答落地
   const typingMap = reactive<Record<string, boolean>>({})
+
+  /**
+   * 机器人思考动画的兜底定时器（key = 会话 id）。
+   *
+   * 正常路径由 AI 回答（BOT_MESSAGE senderType=2）关掉动画，但后端异常/大模型超时时
+   * 那条回答可能永远不来，动画就会一直转。这里加超时自动收，免得界面卡在「思考中」。
+   */
+  const botThinkingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** 思考动画最长挂多久（毫秒）——大模型回答通常几秒到十几秒，留足余量 */
+  const BOT_THINKING_TIMEOUT = 60_000
+
+  /** 开关某会话的「AI 正在思考」动画。开启时挂兜底定时器，关闭时一并清掉。 */
+  function setBotThinking(convId: string, thinking: boolean) {
+    const timer = botThinkingTimers.get(convId)
+    if (timer) {
+      clearTimeout(timer)
+      botThinkingTimers.delete(convId)
+    }
+    typingMap[convId] = thinking
+    if (!thinking) return
+    // 动画那行是新插入的 DOM，插完再滚一次，否则它露在可视区外面
+    void scrollToBottom()
+    botThinkingTimers.set(
+      convId,
+      setTimeout(() => {
+        typingMap[convId] = false
+        botThinkingTimers.delete(convId)
+      }, BOT_THINKING_TIMEOUT),
+    )
+  }
 
   // 自动回复语料
   const notifications = reactive<Notification[]>([
@@ -197,7 +247,7 @@ export function useChatController() {
     const kw = search.value.trim().toLowerCase()
     if (!kw) return conversations
     return conversations.filter(
-      (c) => c.name.toLowerCase().includes(kw) || c.lastMsg.toLowerCase().includes(kw),
+      (c) => c.name.toLowerCase().includes(kw) || c.lastMsgSummary.toLowerCase().includes(kw),
     )
   })
 
@@ -208,7 +258,7 @@ export function useChatController() {
     name: '',
     avatar: '',
     color: '#6366f1',
-    lastMsg: '',
+    lastMsgSummary: '',
     time: '',
     unread: 0,
     online: false,
@@ -338,6 +388,9 @@ export function useChatController() {
   // atList 只由「点浮动按钮」逐条消费（-1），减到 0 按钮消失，不在进会话时清空。
   // 服务端 atList 仍随 report-session 清空（后端权威），本地这份是前端交互态。
   async function enterConversation(conv: Conversation) {
+    // 注意：不在这里提前标记 hydrate，让 hydrateConversation 自己管理
+    // 如果提前标记，hydrateConversation 会因为已标记而跳过加载
+
     conv.lastReadSeq = conv.lastMsgSeq
     conv.unread = 0
     await patchSession(conv.chatId, {
@@ -575,13 +628,15 @@ export function useChatController() {
   ) {
     // 先生成后端消息 ID，UI 消息与 ACK 重发表共用同一个 ID，便于发送失败时回写状态
     const backendId = genMessageId()
-    // 业务消息类型（MessageType）：文本=1001、图片=1002、视频=1003
+    // 业务消息类型（MessageType）：文本=1001、图片=1002、视频=1003、文件=1005
     const type =
       kind === 'image'
         ? MessageType.IMAGE_MESSAGE
         : kind === 'video'
           ? MessageType.VIDEO_MESSAGE
-          : MessageType.TEXT_MESSAGE
+          : kind === 'file'
+            ? MessageType.FILE_MESSAGE
+            : MessageType.TEXT_MESSAGE
     conv.messages.push({
       id: nextMsgId(conv),
       backendId,
@@ -590,9 +645,14 @@ export function useChatController() {
       type,
       text,
       imageUrl: kind === 'image' ? media?.url : undefined,
+      imageUrls: kind === 'image' ? media?.urls : undefined,
       imageWidth: media?.width,
       imageHeight: media?.height,
       videoUrl: kind === 'video' ? media?.url : undefined,
+      fileUrl: kind === 'file' ? media?.url : undefined,
+      fileName: kind === 'file' ? media?.fileName : undefined,
+      fileSuffix: kind === 'file' ? media?.suffix : undefined,
+      fileSize: kind === 'file' ? media?.size : undefined,
       mentions: mention?.mentions,
       mentionAll: mention?.mentionAll,
       // 本地乐观回显引用条：后端会补全同样的快照再下发，这里先用发起引用时构建的快照展示
@@ -603,7 +663,7 @@ export function useChatController() {
     })
     // 列表摘要：文本消息把 {@uid}/{@all} 占位符还原成 @昵称（最新群昵称优先、mentions 快照兜底），
     // 其余类型走通用摘要
-    conv.lastMsg =
+    conv.lastMsgSummary =
       kind === 'text'
         ? renderMentionText(text, {
             resolveName: (uid) => memberNameOf(conv.id, uid),
@@ -621,7 +681,9 @@ export function useChatController() {
     sendToBackend(conv, backendId, text, kind, media, mention, quote)
   }
 
-  // 将业务消息构建成后端的 AbstractMessage 结构，打包成 PackData 通过 WebSocket 发往后端
+  // 将业务消息构建成后端的消息结构，打包成 PackData 通过 WebSocket 发往后端。
+  // 普通会话构建 AbstractMessage（data 为 LinkData 对象）；机器人会话（category=2）
+  // 构建 AIBotMessageDTO（data 为 BotQuestionData 对象）。
   function sendToBackend(
     conv: Conversation,
     backendId: string,
@@ -631,68 +693,124 @@ export function useChatController() {
     mention?: { mentions: LinkMention[]; mentionAll: boolean },
     quote?: MessageQuote | null,
   ) {
-    // 群聊 → GROUP_MESSAGE，单聊 → DEFAULT_MESSAGE
-    const action = conv.isGroup ? EventType.GROUP_MESSAGE : EventType.DEFAULT_MESSAGE
+    // 机器人会话（category=2）→ BOT_MESSAGE，群聊 → GROUP_MESSAGE，单聊 → DEFAULT_MESSAGE
+    const isBoot = conv.category === ChatSessionCategory.BOOT
+    const action = isBoot
+      ? EventType.BOT_MESSAGE
+      : conv.isGroup
+        ? EventType.GROUP_MESSAGE
+        : EventType.DEFAULT_MESSAGE
 
-    // 1. 构建消息数据体（LinkData 子类）
-    const data: LinkData =
-      kind === 'image'
-        ? new LinkImageData(media?.url ?? '', media?.width ?? 0, media?.height ?? 0)
-        : kind === 'video'
-          ? new LinkVideoData(media?.url ?? '')
-          : new LinkTextData(text, mention?.mentions ?? [], mention?.mentionAll ?? false) // 文本 / 文件名都用文本承载（后端暂无文件类型）
-
-    // 2. 构建 AbstractMessage：群聊用 LinkGroupMessage，单聊用 LinkDefaultMessage
     const cred = getAuthCredentials()
-    const msg: AbstractMessage = conv.isGroup ? new LinkGroupMessage() : new LinkDefaultMessage()
-    msg.id = backendId
-    msg.seq = 0 // 序列号由后端分配
-    // 业务消息类型（MessageType）：文本=1001、图片=1002、视频=1003
-    msg.type =
+    // 业务消息类型（MessageType）：文本=1001、图片=1002、视频=1003、文件=1005
+    const msgType =
       kind === 'image'
         ? MessageType.IMAGE_MESSAGE
         : kind === 'video'
           ? MessageType.VIDEO_MESSAGE
-          : MessageType.TEXT_MESSAGE
-    msg.chatId = conv.chatId // 会话 ID（LinkChatInfoVO.chatId），不是对端用户 ID
-    msg.sndId = cred?.userId ?? ''
-    msg.rcvId = conv.id
-    msg.state = 0
-    msg.data = data
-    msg.timestamp = Date.now()
-    // 引用消息：只传定位字段（msgId/seq/chatId），内容快照后端补全。null 表示普通消息不带引用。
-    msg.quote = quote ? new LinkQuote(quote.msgId, quote.seq, quote.chatId) : null
+          : kind === 'file'
+            ? MessageType.FILE_MESSAGE
+            : MessageType.TEXT_MESSAGE
+    const sndId = cred?.userId ?? ''
+    const timestamp = Date.now()
 
-    // 自己发出的消息也入消息队列（IndexedDB），保证刷新后历史不丢、与收端展示一致
+    // 1~2. 构建消息体：机器人会话用 AIBotMessageDTO，其余用 AbstractMessage 子类
+    let msg: AbstractMessage | AIBotMessageDTO
+    if (isBoot) {
+      // 机器人消息：data 统一包装成 BotQuestionData 对象，走 JSON 对象嵌套
+      //（后端 AIBotMessageDTO.data 字段类型是 BaseBotData）。文本与附件是同一个数据体，
+      // 区别只在 media 有没有值——附件列表在 media 数组里，提问文本始终在 question 里。
+      // 机器人会话不支持 @提及与引用，故 mention/quote 忽略。
+      let botAttachments: BotAttachmentData[] | undefined
+      if (kind === 'image' || kind === 'video' || kind === 'file') {
+        const urls = media?.urls?.length ? media.urls : media?.url ? [media.url] : []
+        const attachmentType =
+          kind === 'image'
+            ? BotAttachmentType.IMAGE
+            : kind === 'video'
+              ? BotAttachmentType.VIDEO
+              : BotAttachmentType.FILE
+        // 将每个 URL 转换为独立的附件对象
+        botAttachments = urls.map((url) => new BotAttachmentData(attachmentType, url))
+      }
+      const botData = new BotQuestionData(text, botAttachments)
+
+      const bot = new AIBotMessageDTO()
+      bot.id = backendId
+      bot.seq = 0 // 序列号由后端分配
+      // 上行一律是用户提问；文本还是媒体由 data.media 有没有值表达，消息体上没有 type
+      bot.senderType = BotSenderType.USER
+      bot.chatId = conv.chatId // 会话 ID（LinkChatInfoVO.chatId），不是对端用户 ID
+      bot.sndId = sndId
+      bot.rcvId = conv.id
+      bot.data = botData
+      bot.timestamp = timestamp
+      msg = bot
+      // 提问已发出，AI 那边开始算：亮起「正在思考」三点动画，等回答到达再收
+      setBotThinking(conv.id, true)
+    } else {
+      // 普通消息数据体（LinkData 子类），后端字段类型是 BaseData，走对象嵌套
+      const data: LinkData =
+        kind === 'image'
+          ? new LinkImageData(media?.url ?? '', media?.width ?? 0, media?.height ?? 0)
+          : kind === 'video'
+            ? new LinkVideoData(media?.url ?? '')
+            : kind === 'file'
+              ? new LinkFileData(media?.url ?? '', media?.fileName ?? '', media?.suffix ?? '', media?.size ?? 0)
+              : new LinkTextData(text, mention?.mentions ?? [], mention?.mentionAll ?? false)
+
+      // 群聊用 LinkGroupMessage，单聊用 LinkDefaultMessage
+      const normal: AbstractMessage = conv.isGroup ? new LinkGroupMessage() : new LinkDefaultMessage()
+      normal.id = backendId
+      normal.seq = 0 // 序列号由后端分配
+      normal.type = msgType
+      normal.chatId = conv.chatId // 会话 ID（LinkChatInfoVO.chatId），不是对端用户 ID
+      normal.sndId = sndId
+      normal.rcvId = conv.id
+      normal.state = 0
+      normal.data = data
+      normal.timestamp = timestamp
+      // 引用消息：只传定位字段（msgId/seq/chatId），内容快照后端补全。null 表示普通消息不带引用。
+      normal.quote = quote ? new LinkQuote(quote.msgId, quote.seq, quote.chatId) : null
+      msg = normal
+    }
+
+    // 自己发出的消息也入消息队列（IndexedDB），保证刷新后历史不丢、与收端展示一致。
+    // 本地气泡渲染与协议无关，机器人消息与普通消息一视同仁。
     void appendMessage({
-      id: msg.id,
-      chatId: msg.chatId,
-      seq: msg.seq,
-      type: msg.type,
-      sndId: msg.sndId,
-      rcvId: msg.rcvId,
-      state: msg.state,
+      id: backendId,
+      chatId: conv.chatId,
+      seq: 0,
+      type: msgType,
+      sndId,
+      rcvId: conv.id,
+      state: 0,
       kind,
       text,
       imageUrl: kind === 'image' ? media?.url : undefined,
+      imageUrls: kind === 'image' ? media?.urls : undefined,
       imageWidth: media?.width,
       imageHeight: media?.height,
       videoUrl: kind === 'video' ? media?.url : undefined,
+      fileUrl: kind === 'file' ? media?.url : undefined,
+      fileName: kind === 'file' ? media?.fileName : undefined,
+      fileSuffix: kind === 'file' ? media?.suffix : undefined,
+      fileSize: kind === 'file' ? media?.size : undefined,
       mentions: mention?.mentions,
       mentionAll: mention?.mentionAll,
       // 引用条本地快照（发起引用时构建），刷新后仍能展示；后端下发的快照也一致
       quote: quote ?? undefined,
-      timestamp: msg.timestamp,
+      timestamp,
       fromMe: true,
     })
 
-    // 3. body 即 AbstractMessage 的 JSON，按 PackData 打包
+    // 3. body 即消息体（AbstractMessage / AIBotMessageDTO）的 JSON，按 PackData 打包
     const frame = encodePackJson(action, msg)
 
     // 4. 可靠发送：先把消息入库（ACK 待确认表），再真正发往后端。
     //    收到后端 ACK 前由全局定时器按 {消息ID, 重发次数, 下一次重发时间} 自动重发。
     ackResender
-      .sendReliable(msg.id, action, frame)
+      .sendReliable(backendId, action, frame)
       .then(() => {
         console.log(
           `[发送] 已入库并发往后端 action=${EventType[action]}(0x${action.toString(16)})，message=`,
@@ -701,6 +819,8 @@ export function useChatController() {
       })
       .catch((err) => {
         console.warn('[发送] 入库失败，未发送：', err, msg)
+        // 提问根本没发出去，AI 不会有回答，思考动画得立刻收掉
+        if (isBoot) setBotThinking(conv.id, false)
       })
   }
 
@@ -710,6 +830,8 @@ export function useChatController() {
       const msg = conv.messages.find((m) => m.backendId === backendId)
       if (msg) {
         msg.status = 'failed'
+        // 机器人会话：提问重发耗尽都没送达，等不到回答了，收掉思考动画
+        if (conv.category === ChatSessionCategory.BOOT) setBotThinking(conv.id, false)
         return
       }
     }
@@ -745,13 +867,48 @@ export function useChatController() {
     }
     const hasText = !!text
 
-    // 1. 先发媒体消息（每个一条，图片 IMAGE_MESSAGE / 视频 VIDEO_MESSAGE），跳过上传失败的。
+    // 机器人会话：媒体与提问必须是同一条消息（后端 BotQuestionData = question + media），
+    // 不能像普通会话那样拆成「[图片] 一条 + 文字一条」，否则 AI 收到的问题是「[图片]」。
+    if (conv.category === ChatSessionCategory.BOOT && medias.length > 0) {
+      const valid = medias.filter((m) => !m.failed && m.url)
+      const first = valid[0]
+      if (first) {
+        // 同类型的媒体合并进一条消息的 urls（后端按列表收），异类型的只能取第一条那种
+        const urls = valid.filter((m) => m.mediaKind === first.mediaKind).map((m) => m.url!)
+        const messageKind = first.mediaKind === 'video' ? 'video' : first.mediaKind === 'file' ? 'file' : 'image'
+        const mediaPayload: MediaPayload = {
+          url: first.url!,
+          width: first.width,
+          height: first.height,
+          urls,
+          fileName: first.fileName,
+          suffix: first.suffix,
+          size: first.size,
+        }
+        pushMyMessage(conv, text, messageKind, mediaPayload)
+      }
+      medias.forEach((m) => URL.revokeObjectURL(m.preview))
+      pendingImages.value = []
+      composerRef.value?.clear()
+      if (quote) cancelReply()
+      showEmoji.value = false
+      return
+    }
+
+    // 1. 先发媒体消息（每个一条，图片 IMAGE_MESSAGE / 视频 VIDEO_MESSAGE / 文件 FILE_MESSAGE），跳过上传失败的。
     //    纯媒体（无文字）时把引用挂在第一条媒体上；有文字则引用留给文字。
     for (const m of medias) {
       if (m.failed || !m.url) continue
       const q = hasText ? null : takeQuote()
       if (m.mediaKind === 'video') {
         pushMyMessage(conv, '[视频]', 'video', { url: m.url }, undefined, q)
+      } else if (m.mediaKind === 'file') {
+        pushMyMessage(conv, '[文件]', 'file', {
+          url: m.url,
+          fileName: m.fileName,
+          suffix: m.suffix,
+          size: m.size,
+        }, undefined, q)
       } else {
         pushMyMessage(conv, '[图片]', 'image', {
           url: m.url,
@@ -965,9 +1122,15 @@ export function useChatController() {
     fileInputRef.value?.click()
   }
 
-  // 把选中的媒体文件入暂存列表并上传 OSS。图片会额外读取原始宽高，视频只取 url。
-  async function addPendingMedia(file: File, mediaKind: 'image' | 'video') {
+  // 把选中的媒体文件入暂存列表并上传 OSS。图片会额外读取原始宽高，视频和文件只取 url。
+  async function addPendingMedia(file: File, mediaKind: 'image' | 'video' | 'file') {
     const preview = URL.createObjectURL(file)
+
+    // 提取文件信息
+    const fileName = file.name
+    const suffix = fileName.includes('.') ? fileName.split('.').pop()! : ''
+    const size = file.size
+
     // 用 reactive 包裹：后续异步回填 width/height/url/uploading 时才能触发视图更新
     // （直接 push 原始对象，再改原始对象的属性不会走响应式代理，导致「上传中」不消失）
     const item = reactive<PendingMedia>({
@@ -979,10 +1142,13 @@ export function useChatController() {
       height: 0,
       uploading: true,
       failed: false,
+      fileName: mediaKind === 'file' ? fileName : undefined,
+      suffix: mediaKind === 'file' ? suffix : undefined,
+      size: mediaKind === 'file' ? size : undefined,
     })
     pendingImages.value.push(item)
 
-    // 图片读取原始宽高（视频不需要）
+    // 图片读取原始宽高（视频和文件不需要）
     if (mediaKind === 'image') {
       const size = await readImageSize(preview)
       item.width = size.width
@@ -1001,7 +1167,8 @@ export function useChatController() {
       } else {
         item.uploading = false
         item.failed = true
-        message.error(body.msg || (mediaKind === 'video' ? '视频上传失败' : '图片上传失败'))
+        const errorMsg = mediaKind === 'file' ? '文件上传失败' : mediaKind === 'video' ? '视频上传失败' : '图片上传失败'
+        message.error(body.msg || errorMsg)
       }
     } catch (err) {
       console.warn('[媒体] 上传异常：', err)
@@ -1036,11 +1203,14 @@ export function useChatController() {
     pendingImages.value.splice(idx, 1)
   }
 
-  function onFilePicked(e: Event) {
+  async function onFilePicked(e: Event) {
     const input = e.target as HTMLInputElement
     const file = input.files?.[0]
-    if (file) pushMyMessage(activeConversation.value, file.name, 'file')
     input.value = ''
+    if (!file || !activeConversation.value) return
+
+    // 添加到待发送列表（类似图片、视频）
+    addPendingMedia(file, 'file')
   }
 
   // ---------- 通知 ----------
@@ -1390,8 +1560,8 @@ export function useChatController() {
     try {
       const res = await sendPacket({
         sndId: myId,
-        // 接收方：单聊为对端 userId（conv.id），群聊为群会话的 chatId（后端约定，与下面 chatId 同值）
-        rcvId: isGroup ? conv.chatId : conv.id,
+        // 接收方：单聊为对端 userId，群聊为群 ID（conv.id 在群聊时就是 groupId）
+        rcvId: conv.id,
         chatId: conv.chatId,
         bizDetailId: packetBizId.value || genMessageId(),
         // 浮点误差（0.1+0.2）会让金额差一分钱，取两位小数后再送
@@ -1436,6 +1606,7 @@ export function useChatController() {
   /**
    * 拉红包详情：总额 / 剩余额 / 总个数 / 剩余个数 + 领取记录。
    * 拉失败时把 detail 置空，弹窗自己会显示「红包详情获取失败」。
+   * 懒加载：查询详情后同步更新红包表，UI 自动刷新为真实状态。
    */
   async function fetchPacketDetail(packetId: string) {
     if (!packetId) {
@@ -1457,6 +1628,46 @@ export function useChatController() {
         return
       }
       packetDetail.value = body.data ?? null
+
+      // 懒加载：将红包详情同步到红包表（更新或插入）
+      if (body.data) {
+        const detail = body.data
+        const { updateRedPacket, saveRedPacket, getRedPacket: getRedPacketFromDB } = await import('@/tcp/redPacketDB')
+
+        // 提取已领取人 ID 列表
+        const claimantIds = detail.claimList?.map((c: any) => c.userId).filter(Boolean) || []
+
+        // 尝试更新红包表
+        const existing = await getRedPacketFromDB(packetId)
+        if (existing) {
+          // 红包表已存在，更新状态
+          await updateRedPacket(packetId, {
+            status: detail.status ?? 0,
+            claimantIds,
+            remainCount: detail.remainCount,
+            remainAmount: detail.remainAmount,
+          })
+        } else {
+          // 红包表不存在（历史消息），插入新记录
+          const conv = activeConversation.value
+          const redPackMsg = conv.messages.find(m => m.redPack?.packetId === packetId)
+          if (redPackMsg && redPackMsg.backendId) {
+            await saveRedPacket({
+              packetId,
+              messageId: redPackMsg.backendId,
+              chatId: conv.chatId,
+              amount: detail.amount ?? 0,
+              blessing: detail.blessing || '恭喜发财，大吉大利',
+              totalCount: detail.totalCount ?? 1,
+              status: detail.status ?? 0,
+              claimantIds,
+              remainCount: detail.remainCount,
+              remainAmount: detail.remainAmount,
+              timestamp: redPackMsg.time ? new Date(redPackMsg.time).getTime() : Date.now(),
+            })
+          }
+        }
+      }
     } catch (err) {
       console.error('[红包] 详情获取失败：', err)
       message.error('红包详情获取失败')
@@ -1471,12 +1682,31 @@ export function useChatController() {
    *  - 自己发的：只能看详情，直接拉 get-red-packet；
    *  - 别人发的、进行中(status=0) 且我还没领过：先开封面，点「开」领取 / 点「查看详情」再拉；
    *  - 其余（已抢完(1) / 已过期退款(2) / 我已在 claimantIds 里）：直接看详情。
+   *
+   * 从红包表读取真实状态，如果红包表无数据则先查询后端详情。
    */
-  function onRedPackClick(msg: Message) {
+  async function onRedPackClick(msg: Message) {
     const info = msg.redPack
     if (!info) return
-    // 状态与已领取人以消息本地快照为准：能不能领由后端最终裁定，前端只决定先开哪一屏
-    const canGrab = canGrabRedPack(info, getMyId(), msg.fromMe)
+
+    // 从红包表查询真实状态
+    const { getRedPacket: getRedPacketFromDB } = await import('@/tcp/redPacketDB')
+    let redPackRecord = await getRedPacketFromDB(info.packetId)
+
+    // 如果红包表没有数据（历史消息懒加载），先查询后端详情并写入红包表
+    if (!redPackRecord) {
+      console.log('[红包] 红包表无数据，先查询详情')
+      // 异步查询详情（会写入红包表）
+      await fetchPacketDetail(info.packetId)
+      // 重新从红包表读取
+      redPackRecord = await getRedPacketFromDB(info.packetId)
+    }
+
+    // 判断是否可以领取：别人发的 + 进行中(status=0) + 我还没领过
+    const myId = getMyId()
+    const isOngoing = (redPackRecord?.status ?? 0) === 0
+    const notGrabbed = !redPackRecord?.claimantIds.includes(myId)
+    const canGrab = !msg.fromMe && isOngoing && notGrabbed
 
     packetDetailId.value = info.packetId
     packetDetailMessageId.value = msg.backendId ?? ''
@@ -1485,12 +1715,15 @@ export function useChatController() {
       ? '我'
       : resolveUserName(activeConversation.value.id, msg.sndId || '') ||
         activeConversation.value.name
-    packetDetail.value = null
+    // packetDetail 已经在 fetchPacketDetail 中设置了
     packetDetailCover.value = canGrab
     showPacketDetail.value = true
 
-    // 封面态先不请求，等用户点「查看红包详情」；详情态直接拉
-    if (!canGrab) void fetchPacketDetail(info.packetId)
+    // 如果不能领取（已过期/已抢完/已领过），并且 packetDetail 还是空的，再拉一次
+    // （防止 fetchPacketDetail 失败的情况）
+    if (!canGrab && !packetDetail.value) {
+      void fetchPacketDetail(info.packetId)
+    }
   }
 
   /** 封面态点「查看红包详情」：切到详情态并拉数据 */
@@ -1524,10 +1757,10 @@ export function useChatController() {
       const res = await grabPacket({ userId: myId, messageId, packetId })
       const body = res.data
       if (body?.code !== 200) {
-        // 抢完 / 过期 / 已领过：提示后仍切到详情，让用户看看谁抢走了
+        // 抢完 / 过期 / 已领过：提示后切到详情态，并查询详情更新红包表
         message.warning(body?.msg || '红包领取失败')
-        // packetDetailCover.value = false
-        // void fetchPacketDetail(packetId)
+        packetDetailCover.value = false
+        void fetchPacketDetail(packetId)
         return
       }
       message.success(`领取成功，¥${toAmount(body.data).toFixed(2)}`)
@@ -1962,6 +2195,8 @@ export function useChatController() {
       if (body.code === 200) {
         req.status = 'accepted'
         message.success(body.msg || `已同意 ${req.nickname || '对方'} 的好友请求`)
+        // 同意好友后，刷新会话列表（新好友的会话会出现在列表中）
+        await loadChats()
       } else {
         message.error(body.msg || '操作失败')
       }
@@ -2121,14 +2356,21 @@ export function useChatController() {
   // 用于断线重连：WS 断开期间漏收的消息不会实时推来，重连后按最新历史补齐。
   async function resyncConversationMessages(conv: Conversation) {
     if (!conv.chatId) return
+
+
     // 拉最新历史入库（主键去重，已存在的不会重复）
     await fetchChatHistory(conv.chatId, !!conv.isGroup)
     const records = await loadMessagesByChat(conv.chatId)
+
+
     if (!records.length) return
     // 只把本地气泡里还没有的（按 backendId）追加进来，避免重复
     const existing = new Set(conv.messages.map((m) => m.backendId).filter(Boolean))
+
     let nextId = conv.messages.length ? Math.max(...conv.messages.map((m) => m.id)) + 1 : 1
     const fresh = records.filter((r) => !existing.has(r.id)).map((r) => toUiMessage(r, nextId++))
+
+
     if (!fresh.length) return
     conv.messages.push(...fresh)
     // 补进来的带 seq，按 seq 重排纠正顺序（pending 无 seq 仍排末尾）
@@ -2268,7 +2510,9 @@ export function useChatController() {
     // 「[红包] 祝福语」；其余类型直接用摘要。
     const summaryText =
       c.lastMsgType === MessageType.NOTICE_MESSAGE
-        ? noticeSummaryOf(c.lastMsgSummary || '', store.userId)
+        ? noticeSummaryOf(c.lastMsgSummary || '', store.userId, (uid) =>
+            resolveUserName(c.targetId, uid),
+          )
         : c.lastMsgType === MessageType.SYSTEM_MESSAGE
           ? systemSummaryOfRaw(c.lastMsgSummary || '', {
               myId: store.userId,
@@ -2283,6 +2527,7 @@ export function useChatController() {
     if (exist) {
       exist.chatId = c.chatId
       exist.type = c.type
+      exist.category = c.category
       exist.isGroup = isGroup
       exist.name = c.title || c.targetId
       exist.avatar = c.avatar
@@ -2300,21 +2545,20 @@ export function useChatController() {
       exist.lastMsgSndName = lastMsgSndName
       exist.lastMsgFromMe = lastMsgFromMe
       exist.lastMsgHasMention = lastMsgHasMention
-      // 仅在本地没有更新的消息时，用后端摘要兜底列表展示
-      if (c.lastMsgSummary) {
-        exist.lastMsg = summaryText
-        exist.time = formatTime(c.lastMsgTime)
-      }
+      // 更新列表摘要和时间（summaryText 已根据 lastMsgType 解析过）
+      exist.lastMsgSummary = summaryText
+      exist.time = formatTime(c.lastMsgTime)
     } else {
       conversations.push({
         id: c.targetId,
         chatId: c.chatId,
         type: c.type,
+        category: c.category,
         isGroup,
         name: c.title || c.targetId,
         avatar: c.avatar,
         color: colorOf(c.targetId),
-        lastMsg: summaryText,
+        lastMsgSummary: summaryText,
         time: c.lastMsgTime ? formatTime(c.lastMsgTime) : '',
         unread,
         online: false,
@@ -2348,6 +2592,28 @@ export function useChatController() {
     if (merged.hidden) return
     upsertConversationInList(merged)
     sortConversations()
+  }
+
+  // 确保会话存在于列表中，不存在则从后端查询并插入。收到消息时如果本地会话列表
+  // 没有该会话，调用此方法获取会话信息并加入列表。
+  async function ensureConversation(chatId: string) {
+    const myId = store.userId
+    if (!myId || !chatId) return
+    // 检查会话是否已存在
+    const existsByChatId = conversations.some((c) => c.chatId === chatId)
+    if (existsByChatId) return
+    // 不存在，调用后端查询单个会话
+    try {
+      const vo = await chat.getChat(myId, chatId)
+      if (!vo) {
+        console.warn('[ensureConversation] 查询会话失败：chatId=', chatId)
+        return
+      }
+      // 插入会话列表
+      await upsertConversation(vo)
+    } catch (err) {
+      console.error('[ensureConversation] 查询会话异常：', err)
+    }
   }
 
   // 会话栏排序：置顶会话整体排在普通会话之前；同为置顶或同为普通时，
@@ -2465,8 +2731,10 @@ export function useChatController() {
     loadFriends,
     loadChats,
     upsertConversation,
+    ensureConversation,
     onIncomingCall,
     onCallEnded,
+    setBotThinking,
   }
 
   const handlers = createEventHandlers()
@@ -2474,6 +2742,11 @@ export function useChatController() {
   const offHandlers: Array<() => void> = []
   let offStatus: (() => void) | null = null
   let offFailed: (() => void) | null = null
+
+  // 使用全局消息处理器，确保即使聊天页卸载也能接收消息
+  // 每次挂载时都重新注册，使用最新的 ctx
+  globalMessageHandler.unregister()
+  globalMessageHandler.register(ctx)
 
   // 刷新/关闭浏览器前上报当前会话已读位点
   function onBeforeUnload() {
@@ -2503,6 +2776,33 @@ export function useChatController() {
     void resyncOnReconnect()
   })
 
+  // 监听 activeId 变化：从通话页返回时，如果会话已经 hydrate 过，重新同步消息
+  // 注意：这里只处理会话切换的情况，不处理从其他页面返回的情况（那个由 enterConversation 处理）
+  let lastActiveId = activeId.value
+  watch(activeId, (newId, oldId) => {
+    console.log('[会话切换] activeId 变化:', oldId, '->', newId)
+    // 从空到有值的情况（页面初始化/返回）不处理，由外部调用 enterConversation 负责
+    if (!oldId || !newId) return
+
+    const conv = conversations.find((c) => c.id === newId)
+    if (!conv) {
+      console.log('[会话切换] 未找到会话:', newId)
+      return
+    }
+
+    // 如果会话已经 hydrate 过（用户在会话间切换），重新同步消息
+    if (hydratedChats.has(conv.chatId)) {
+      console.log('[会话切换] 会话已 hydrate，重新同步消息:', conv.chatId)
+      void resyncConversationMessages(conv)
+    } else {
+      // 如果会话还没有 hydrate 过，调用 enterConversation 进行首次加载
+      console.log('[会话切换] 会话首次打开，进行 hydrate:', conv.chatId)
+      void enterConversation(conv)
+    }
+
+    lastActiveId = newId
+  })
+
   onMounted(() => {
     offStatus = tcpClient.onStatus((s) => (connStatus.value = s))
 
@@ -2510,19 +2810,7 @@ export function useChatController() {
     // 配合 loadChats 的位点 max 合并兜底，即使偶发上报失败，刷新后本地位点也不会回退。
     window.addEventListener('beforeunload', onBeforeUnload)
 
-    // 把每个事件处理器订阅到对应 EventType 名称上。
-    // tcpClient 按 EventType[action] 的名称分发（如 'DEFAULT_MESSAGE'、'ACK'）。
-    for (const h of handlers) {
-      const name = EventType[h.eventType]
-      const off = tcpClient.on(name, (body) => {
-        try {
-          void h.handle(body as Uint8Array, ctx)
-        } catch (err) {
-          console.warn(`[${name}] 处理失败：`, err)
-        }
-      })
-      offHandlers.push(off)
-    }
+    // 全局消息处理器已在上面注册，这里不再重复注册本地处理器
 
     // 订阅消息发送失败：重发耗尽仍未收到 ACK，把对应气泡标记为发送失败
     offFailed = ackResender.onFailed((backendId) => {
@@ -2538,7 +2826,17 @@ export function useChatController() {
 
     // 先用本地会话表（IndexedDB）即时渲染会话栏，进页面就有数据且未读/位点不丢，
     // 渲染完成后恢复上次选中的会话（刷新前选中的会话不被刷掉）
-    void refreshConversationsFromDB().then(restoreActiveConversation)
+    void refreshConversationsFromDB().then(() => {
+      restoreActiveConversation()
+      // 恢复会话后，如果会话已经 hydrate 过，同步消息（处理从通话页返回的情况）
+      void nextTick(() => {
+        const active = conversations.find((c) => c.id === activeId.value)
+        if (active && hydratedChats.has(active.chatId)) {
+          console.log('[聊天页] 会话已 hydrate，重新同步消息:', active.chatId)
+          void resyncConversationMessages(active)
+        }
+      })
+    })
     // 再拉一次刷新（后端结果 upsert 进会话表后重渲染）；好友列表（联系人）也刷新一遍。
     // 后端列表回来后再尝试恢复一次：覆盖本地会话表为空、仅后端有该会话的情况。
     // 首次登录冷启动时后端收件箱可能未就绪，initialLoadChats 会兜底重试，避免要手动刷新才有会话。
@@ -2554,11 +2852,11 @@ export function useChatController() {
     window.removeEventListener('beforeunload', onBeforeUnload)
 
     offStatus?.()
-    offHandlers.forEach((off) => off())
-    offHandlers.length = 0
+    // 不再解绑全局消息处理器，让它持续接收消息
+    // offHandlers.forEach((off) => off())
+    // offHandlers.length = 0
     offFailed?.()
   })
-
   return {
     // 状态
     currentUser,

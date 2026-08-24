@@ -28,35 +28,22 @@ import '@/assets/chat.css'
 const c = useChatController()
 
 /**
- * 通话控制器：负责群通话的成员选择与弹窗状态。
- * 单聊通话仍用下方的 callOpen/callMode/… 一套（自研 WebRTC）。
+ * 通话控制器：统一管理单聊与群聊通话（都使用腾讯云 TRTC）。
  */
 const call = useCallController()
-
-// 通话弹窗状态
-const callOpen = ref(false)
-const callMode = ref<'voice' | 'video'>('voice')
-// 通话对端 id（主叫时=当前会话；被叫接受时=来电方 sndId）
-const callPeerId = ref('')
-// 通话会话 id（主叫时=当前会话 chatId；被叫接受时=来电携带的 chatId）
-const callChatId = ref('')
 
 // MessageList 把它的滚动容器根元素回传，交给控制器的 messageListRef（用于滚动到底）
 function onSetListEl(el: HTMLElement | null) {
   c.messageListRef.value = el
 }
 
-// 是否由本端发起：主叫=true（采集后发 CALL）；被叫接受=false（只采集渲染）
-const callInitiate = ref(true)
-
 /**
- * 发起通话（主叫）：按**会话类型**分流，不是按参与人数。
+ * 发起通话（主叫）：按**会话类型**分流。
  *
- *  - 单聊会话 → 自研 WebRTC，直接拨号（会话 id 即对端 userId）；
- *  - 群聊会话 → TRTC，先弹成员选择，确认后才发起。
+ *  - 单聊会话 → 跳转通话页，直接拨号（1对1）；
+ *  - 群聊会话 → 先弹成员选择，确认后跳转通话页拨号（1对多）。
  *
- * 早期实现无论单聊群聊都走 WebRTC，且把群会话的 id（groupId）当作对端
- * userId 去拨号，所以在群里点通话必然打不通。
+ * 单聊和群聊都使用腾讯云 TRTC。
  */
 /** 选人弹窗一次拉多少群成员（抽屉里那份是 4×4 网格的 14，这里不受网格限制） */
 const GROUP_CALL_MEMBER_LIMIT = 200
@@ -78,51 +65,12 @@ function startCall(mode: 'voice' | 'video') {
     return
   }
 
-  // 单聊：会话 id 即对端 userId，直接拨
-  callMode.value = mode
-  callPeerId.value = conv.id
-  callChatId.value = conv.chatId
-  callInitiate.value = true
-  callOpen.value = true
+  // 单聊：会话 id 即对端 userId，跳转通话页直接拨
+  void call.startSingleCall(mode, conv.chatId, conv.id, conv.name)
 }
 
 const onVoiceCall = () => startCall('voice')
 const onVideoCall = () => startCall('video')
-
-// 接受来电（被叫）：回 ACCEPT 给主叫（回显来电的 chatId/messageId），再按 mediaType 采集渲染
-function onAcceptCall() {
-  const call = c.incomingCall.value
-  if (!call) return
-  accept(call.sndId, call.mediaType, call.chatId, call.messageId)
-  callMode.value = call.mediaType === RtcMediaType.VIDEO ? 'video' : 'voice'
-  callPeerId.value = call.sndId
-  callChatId.value = call.chatId
-  callInitiate.value = false
-  c.showIncomingCall.value = false
-  callOpen.value = true
-}
-
-// 拒绝来电（被叫）：回 CANCEL 给主叫（回显来电的 chatId/messageId），关闭来电框
-function onRejectCall() {
-  const call = c.incomingCall.value
-  if (call) reject(call.sndId, call.mediaType, call.chatId, call.messageId)
-  c.showIncomingCall.value = false
-  c.incomingCall.value = null
-}
-
-// 本地流采集成功（父级可在此接入 WebRTC/信令）
-function onCallStream(stream: MediaStream) {
-  console.log('local stream ready:', stream)
-}
-
-// 对端挂断/取消：控制层自增 callEndTick，这里关闭进行中的通话弹窗
-// （callOpen 置 false → CallModal 的 open watch 触发 stopCapture，关流不再回发信令）
-watch(
-  () => c.callEndTick.value,
-  () => {
-    callOpen.value = false
-  },
-)
 </script>
 
 <template>
@@ -418,28 +366,6 @@ watch(
       @toggle="c.toggleForwardTarget"
       @confirm="c.confirmForward"
       @close="c.closeForwardPick"
-    />
-
-    <!-- 通话弹窗（语音 / 视频） -->
-    <CallModal
-      v-model:open="callOpen"
-      :mode="callMode"
-      :peer-id="callPeerId"
-      :chat-id="callChatId"
-      :initiate="callInitiate"
-      :peer-name="c.activeConversation.value.name"
-      :peer-avatar="c.activeConversation.value.avatar"
-      @stream="onCallStream"
-    />
-
-    <!-- 来电弹窗（接受 / 拒绝）：仅单聊，走自研 WebRTC 信令 -->
-    <IncomingCallModal
-      v-model:open="c.showIncomingCall.value"
-      :call="c.incomingCall.value"
-      :caller-name="c.incomingCaller.value.name"
-      :caller-avatar="c.incomingCaller.value.avatar"
-      @accept="onAcceptCall"
-      @reject="onRejectCall"
     />
 
     <!-- 群通话：选择参与成员（群人数可能很多，不能一点按钮就全员振铃） -->

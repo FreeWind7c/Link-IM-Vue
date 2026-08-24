@@ -7,6 +7,7 @@ import {
   type GroupCallUserData,
   type LinkRtcGroupCall,
 } from '@/model/entity/LinkRtcGroupCall'
+import { acceptCall, hangupCall, TrtcCallStatusCode } from '@/api/rtc'
 
 /**
  * 群通话（TRTC）→ 自建后端 的状态同步层。
@@ -66,11 +67,14 @@ const ENGINE_EVENT = {
 interface CallContext {
   messageId: string
   chatId: string
+  groupId: string
   mediaType: number
   roomId: string
   callId: string
   /** 完整参与者名单（含主叫），仅主叫端有完整值 */
   userIds: string[]
+  /** 通话类型：1=单聊 2=群聊 */
+  type: number
 }
 
 /** 来电信息：转交给 UI 层用于跳转通话页 */
@@ -79,6 +83,8 @@ export interface IncomingCallInfo {
   callerId: string
   /** 通话所属的群会话 ID（主叫未透传 userData 时为空串） */
   chatId: string
+  /** 群 ID */
+  groupId: string
   /** 0=语音 1=视频（RtcMediaType） */
   mediaType: number
 }
@@ -186,29 +192,36 @@ class GroupCallSync {
    *
    * @param messageId 本次通话的消息 ID（调用方用 genMessageId() 生成）
    * @param chatId    群会话 ID
+   * @param groupId   群 ID
    * @param mediaType 0=语音 1=视频
    * @param userIds   被邀请者 ID 列表（不含自己）
+   * @param roomId    房间号（从 /start-call 获取）
    * @returns 供 TRTC calls() 透传的 userData 字符串
    */
   startAsCaller(
     messageId: string,
     chatId: string,
+    groupId: string,
     mediaType: number,
     userIds: string[],
+    roomId: string,
+    type: number,
   ): string {
     const myId = this.myId()
     this.ctx = {
       messageId,
       chatId,
+      groupId,
       mediaType,
-      roomId: '',
+      roomId,
       callId: '',
       // 名单含主叫自己，后端据此初始化完整参与者列表
       userIds: [myId, ...userIds.filter((id) => id !== myId)],
+      type,
     }
     this.reported.clear()
     this.report(GroupRtcEventType.CALL, myId, { userIds: this.ctx.userIds })
-    const userData: GroupCallUserData = { messageId, chatId, mediaType }
+    const userData: GroupCallUserData = { messageId, chatId, groupId, mediaType }
     return JSON.stringify(userData)
   }
 
@@ -220,6 +233,21 @@ class GroupCallSync {
   /** 取当前通话的 messageId（无通话返回空串），供 UI 展示或调试 */
   getMessageId(): string {
     return this.ctx?.messageId ?? ''
+  }
+
+  /** 取当前通话的 roomId（无通话返回空串） */
+  getRoomId(): string {
+    return this.ctx?.roomId ?? ''
+  }
+
+  /** 取当前通话的 chatId（无通话返回空串） */
+  getChatId(): string {
+    return this.ctx?.chatId ?? ''
+  }
+
+  /** 取当前通话的 type（无通话返回 0）：1=单聊 2=群聊 */
+  getType(): number {
+    return this.ctx?.type ?? 0
   }
 
   // ---------- 被叫侧 / 通话中：引擎事件 ----------
@@ -241,10 +269,12 @@ class GroupCallSync {
       this.ctx = {
         messageId: userData.messageId,
         chatId: userData.chatId,
+        groupId: userData.groupId,
         mediaType: userData.mediaType,
         roomId,
         callId,
         userIds: [callerId, ...calleeIdList].filter(Boolean),
+        type: userData.groupId ? 2 : 1, // 有 groupId 为群聊，否则为单聊
       }
     } else {
       // 降级：主叫端版本较老或未透传 userData。此时本端无法得知 messageId，
@@ -253,10 +283,12 @@ class GroupCallSync {
       this.ctx = {
         messageId: '',
         chatId: '',
+        groupId: '',
         mediaType: this.mediaTypeOf(e.callMediaType),
         roomId,
         callId,
         userIds: [callerId, ...calleeIdList].filter(Boolean),
+        type: 1, // 降级时默认为单聊
       }
     }
     this.reported.clear()
@@ -269,6 +301,7 @@ class GroupCallSync {
       this.incomingHandler?.({
         callerId,
         chatId: this.ctx.chatId,
+        groupId: this.ctx.groupId,
         mediaType: this.ctx.mediaType,
       })
     } catch (err) {
@@ -294,7 +327,16 @@ class GroupCallSync {
   private onUserEnter(event: unknown): void {
     const userId = this.userIdOf(event)
     if (!userId) return
+    const roomId = this.ctx?.roomId || ''
+    console.log('通话已接通', userId, 'roomId:', roomId)
     this.report(GroupRtcEventType.USER_ENTER, userId)
+
+    // 上报接通事件给后端
+    if (this.ctx?.chatId && roomId) {
+      acceptCall({ chatId: this.ctx.chatId, roomId }).catch((err) => {
+        console.warn('[GroupSync] 上报接通事件失败：', err)
+      })
+    }
   }
 
   /** 有人离开房间（正常挂断或中途退出） */
@@ -308,7 +350,20 @@ class GroupCallSync {
   private onUserReject(event: unknown): void {
     const userId = this.userIdOf(event)
     if (!userId) return
+    const roomId = this.ctx?.roomId || ''
+    console.log('对方拒绝', userId, 'roomId:', roomId)
     this.report(GroupRtcEventType.REJECT, userId)
+
+    // 上报拒绝事件给后端（被动拒绝），仅单聊时调用
+    if (this.ctx?.chatId && roomId && this.ctx?.type === 1) {
+      hangupCall({
+        chatId: this.ctx.chatId,
+        roomId,
+        eventType: TrtcCallStatusCode.REJECT
+      }).catch((err) => {
+        console.warn('[GroupSync] 上报拒绝事件失败：', err)
+      })
+    }
   }
 
   /**
@@ -341,6 +396,22 @@ class GroupCallSync {
     // TRTC 不同版本字段名有差异，按优先级取；单位统一成秒
     const duration = this.num(e.callDuration ?? e.duration ?? e.totalTime)
     this.report(GroupRtcEventType.HANG_UP, this.myId(), { duration })
+
+    // 上报通话结束事件给后端，仅单聊时调用
+    const chatId = this.ctx?.chatId
+    const roomId = this.ctx?.roomId
+    const type = this.ctx?.type
+    if (chatId && roomId && type === 1) {
+      console.log('通话结束', 'roomId:', roomId, 'duration:', duration)
+      hangupCall({
+        chatId,
+        roomId,
+        eventType: TrtcCallStatusCode.CALL_ENDED
+      }).catch((err) => {
+        console.warn('[GroupSync] 上报通话结束事件失败：', err)
+      })
+    }
+
     this.finish()
   }
 
@@ -399,6 +470,7 @@ class GroupCallSync {
       sndId: this.myId(),
       targetId,
       chatId: ctx.chatId,
+      groupId: ctx.groupId,
       messageId: ctx.messageId,
       eventType,
       mediaType: ctx.mediaType,
@@ -439,6 +511,7 @@ class GroupCallSync {
       return {
         messageId: d.messageId,
         chatId: typeof d.chatId === 'string' ? d.chatId : '',
+        groupId: typeof d.groupId === 'string' ? d.groupId : '',
         mediaType: typeof d.mediaType === 'number' ? d.mediaType : RtcMediaType.VIDEO,
       }
     } catch (err) {

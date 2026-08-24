@@ -22,6 +22,7 @@ export enum EventType {
   REMOVE_GROUP_MEMBER = 1014,
   /** 被邀请进群：后端给被邀请人推送，body 为 LinkJoinGroup（内含一条新会话） */
   JOIN_GROUP = 1015,
+  NOTICE_MESSAGE=  1016,
 
   /**
    * 单聊转发。
@@ -31,7 +32,7 @@ export enum EventType {
    * 同一 action 上下行结构不同，注意区分。
    */
   SINGLE_FORWARD = 1017,
-
+  MERGE_FORWARD = 1018,
   /** 发起 RTC 通话（语音/视频）：body 为 LinkRTCCall */
   RTC_CALL = 1019,
 
@@ -59,13 +60,25 @@ export enum EventType {
   USER_EXIT = 1021,
 
   /**
-   * 红包状态变更：后端在红包被抢完 / 过期退款时向会话内成员推送，
-   * body 为 LinkRedPacketUpdate（chatId + messageId + packetId + status）。
+   * 消息更新：后端在消息内容需要更新时向会话内成员推送，
+   * body 为完整的 AbstractMessage（包含更新后的完整消息数据）。
    *
-   * 收到后据此把本地那条红包消息的封面状态刷新掉，
-   * 免得用户点开一个已经抢完的红包再被后端驳回。
+   * 收到后根据 messageId 替换本地对应的消息，实现消息的实时更新。
+   * 常见场景：红包状态变更、消息撤回、消息编辑等。
    */
-  UPDATE_RED_PACKET = 1022,
+  UPDATE_MESSAGE = 1022,
+
+  /**
+   * 机器人（AI）消息：body 为 AIBotMessageDTO。收发同一条 action——
+   * 上行是用户提问，下行是 AI 的回答（后端 LinkBootMessageHandler 拿到大模型结果后回推）。
+   *
+   * 会话的 category 为 ChatSessionCategory.BOOT(2) 时，聊天走这条 action 而不是
+   * DEFAULT_MESSAGE(1010)。其 data 是 BotQuestionData 对象（question + 可选的嵌套 media，
+   * 后端字段类型 BaseBotData），消息体的 type 决定：1 文本、2 媒体。
+   *
+   * 枚举名与后端 EventType.BOT_MESSAGE 保持一致（不是 BOOT）。
+   */
+  BOT_MESSAGE = 1023,
 
 }
 
@@ -76,6 +89,7 @@ const ACTION_INDEX = new Map<number, EventType>(
 
 /**
  * 根据协议中的 action 字段反查事件类型，未知 action 返回 undefined。
+ *
  * 对应后端 EventType.fromAction(short)。
  */
 export function fromAction(action: number): EventType | undefined {

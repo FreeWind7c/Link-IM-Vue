@@ -9,11 +9,7 @@ import type { ChatContext } from './ChatContext'
  * 红包状态变更（EventType.UPDATE_RED_PACKET）处理器。
  * body 为 LinkRedPacketUpdate：红包被抢完 / 过期退款时后端推给会话内成员。
  *
- * 按 messageId 定位到那条红包消息，把封面状态刷成最新值：
- *  1) 本地消息队列（IndexedDB）里的快照——保证刷新后不回退到「进行中」；
- *  2) 内存里的气泡——让当前正在看的这一屏立刻变成「已领完 / 已过期」。
- *
- * 消息可能还没入库或所在会话尚未 hydrate，两处各自判空、互不阻塞。
+ * 更新消息中的红包数据（message.redPack），UI 会通过重新加载消息触发更新。
  */
 export class LinkUpdateRedPacketEventHandler implements LinkEventHandler {
   readonly eventType = EventType.UPDATE_RED_PACKET
@@ -26,21 +22,51 @@ export class LinkUpdateRedPacketEventHandler implements LinkEventHandler {
       console.warn('[UPDATE_RED_PACKET] 解析失败：', err)
       return
     }
-    if (!update?.messageId || typeof update.status !== 'number') return
-    console.log('update_red_packet:', update)
+    if (!update?.packetId || typeof update.status !== 'number') return
+    console.log('[UPDATE_RED_PACKET] 收到红包更新：', update)
 
-    // 1) 落库。patchMessage 是浅合并，redPack 得先读出来再整体替换，
-    //    否则会把 packetId / blessing 等同层字段一起冲掉。
-    const stored = await getMessage(update.messageId)
-    if (stored?.redPack) {
-      await patchMessage(update.messageId, {
-        redPack: { ...stored.redPack, status: update.status },
-      })
+    // 通过 messageId 直接查找消息
+    if (!update.messageId) {
+      console.warn('[UPDATE_RED_PACKET] 缺少 messageId，无法更新消息')
+      return
     }
 
-    // 2) 刷内存气泡（会话未加载消息时找不到，跳过即可——下次 hydrate 会读到已落库的新状态）
+    const message = await getMessage(update.messageId)
+    if (!message) {
+      console.warn(`[UPDATE_RED_PACKET] 消息不存在: ${update.messageId}`)
+      return
+    }
+
+    if (!message.redPack) {
+      console.warn(`[UPDATE_RED_PACKET] 消息 ${update.messageId} 不是红包消息`)
+      return
+    }
+
+    // 更新红包数据
+    const updatedRedPack = {
+      ...message.redPack,
+      status: update.status,
+      remainCount: update.remainCount,
+      remainAmount:
+        typeof update.remainAmount === 'string'
+          ? parseFloat(update.remainAmount) || 0
+          : update.remainAmount,
+      claimantIds: update.claimantId
+        ? [...new Set([...(message.redPack.claimantIds || []), update.claimantId])]
+        : message.redPack.claimantIds || [],
+    }
+
+    await patchMessage(update.messageId, { redPack: updatedRedPack })
+    console.log(`[UPDATE_RED_PACKET] 已更新消息 ${update.messageId} 的红包数据`, updatedRedPack)
+
+    // 如果是当前活跃会话，找到对应的会话并更新其消息列表中的红包数据
     const conv = ctx.conversations.find((c) => c.chatId === update.chatId)
-    const bubble = conv?.messages.find((m) => m.backendId === update.messageId)
-    if (bubble?.redPack) bubble.redPack.status = update.status
+    if (conv) {
+      const msg = conv.messages.find((m) => m.backendId === update.messageId)
+      if (msg && msg.redPack) {
+        msg.redPack = updatedRedPack
+        console.log(`[UPDATE_RED_PACKET] 已更新会话内存中的消息红包数据`)
+      }
+    }
   }
 }

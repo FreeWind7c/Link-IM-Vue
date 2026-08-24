@@ -35,12 +35,22 @@ export interface StoredMessage {
   text: string
   /** 图片消息：文件 url（kind === 'image' 时有效） */
   imageUrl?: string
+  /** 图片消息：同一条消息里的全部图片 url（机器人会话专用，对应 BotMediaData.urls） */
+  imageUrls?: string[]
   /** 图片消息：宽（像素） */
   imageWidth?: number
   /** 图片消息：高（像素） */
   imageHeight?: number
   /** 视频消息：文件 url（kind === 'video' 时有效） */
   videoUrl?: string
+  /** 文件消息：文件 url（kind === 'file' 时有效） */
+  fileUrl?: string
+  /** 文件消息：文件名 */
+  fileName?: string
+  /** 文件消息：文件后缀（如 pdf, docx, zip） */
+  fileSuffix?: string
+  /** 文件消息：文件大小（字节） */
+  fileSize?: number
   /** 通知消息：入群通知数据（kind === 'notice' 时有效） */
   notice?: import('@/entity').NoticeInfo
   /** 系统消息：action + 原始数据体（kind === 'system' 时有效），渲染时按 action 分派 */

@@ -1,6 +1,6 @@
 
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { reactive, ref, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { tcpClient } from '@/tcp/client'
@@ -115,8 +115,11 @@ async function handleLogin() {
 
     // 1. 存入 Pinia（并持久化）
     store.setAuth(userInfo, token)
+    console.log('[登录] setAuth 完成，store.token:', store.token)
+
     // 2. 同步给 TCP 认证用的凭据（连接建立后发 LOGIN 帧）
     setAuthCredentials({ userId: userInfo.id || form.account, token })
+    console.log('[登录] localStorage token:', localStorage.getItem('token'))
 
     // 清掉上次会话的选中记录：登录是「全新进入」，聊天页应保持空会话状态，
     // 不恢复上一个账号/上一次残留的选中会话（恢复仅用于刷新场景）。
@@ -130,8 +133,16 @@ async function handleLogin() {
 
     message.success(body.msg || '登录成功')
 
+    // 等待下一个 tick，确保 Pinia store 状态完全同步，避免后续请求拦截器读取到旧 token
+    await nextTick()
+
     // 3. 进入聊天页前先拉取数据：会话列表（渲染会话栏）+ 好友列表（联系人）
-    await Promise.all([chat.loadChats(userInfo.id), friend.loadFriends(userInfo.id)])
+    console.log('[登录] 准备拉取会话和好友列表...')
+    const [chats, friends] = await Promise.all([
+      chat.loadChats(userInfo.id),
+      friend.loadFriends(userInfo.id)
+    ])
+    console.log('[登录] 拉取完成 - chats:', chats?.length, 'friends:', friends?.length)
 
     // 4. 建立连接：连上 → 自动发 LOGIN 认证帧 → 启动心跳（连接结果仅打印日志，不阻断跳转）
     await openConnection()
@@ -181,41 +192,41 @@ function goRegister() {
             <p>请输入你的账户信息</p>
           </header>
 
-          <form @submit.prevent="handleLogin" novalidate>
+          <form @submit.prevent="handleLogin" method="post" action="javascript:void(0)">
+            <!-- 隐藏字段：帮助浏览器识别这是登录表单 -->
+            <input type="email" name="email" autocomplete="email" style="display:none" tabindex="-1" aria-hidden="true" />
+
             <div class="field">
               <label for="account">账号</label>
-              <div class="input-wrap">
-                <svg viewBox="0 0 24 24" class="input-icon" aria-hidden="true">
-                  <path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-5 0-9 2.5-9 6v2h18v-2c0-3.5-4-6-9-6Z" />
-                </svg>
-                <input
-                  id="account"
-                  v-model="form.account"
-                  type="text"
-                  placeholder="请输入账号"
-                  autocomplete="username"
-                />
-              </div>
+              <input
+                id="account"
+                name="username"
+                v-model="form.account"
+                type="text"
+                placeholder="请输入账号"
+                autocomplete="username webauthn"
+                class="form-input"
+              />
             </div>
 
             <div class="field">
               <label for="password">密码</label>
-              <div class="input-wrap">
-                <svg viewBox="0 0 24 24" class="input-icon" aria-hidden="true">
-                  <path d="M12 1a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-1V6a5 5 0 0 0-5-5Zm3 8H9V6a3 3 0 0 1 6 0v3Z" />
-                </svg>
+              <div class="password-field">
                 <input
                   id="password"
+                  name="password"
                   v-model="form.password"
                   :type="showPassword ? 'text' : 'password'"
                   placeholder="请输入密码"
-                  autocomplete="current-password"
+                  autocomplete="current-password webauthn"
+                  class="form-input"
                 />
                 <button
                   type="button"
                   class="toggle-pwd"
                   @click="showPassword = !showPassword"
                   :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+                  tabindex="-1"
                 >
                   {{ showPassword ? '隐藏' : '显示' }}
                 </button>
@@ -410,25 +421,10 @@ function goRegister() {
   color: #334155;
 }
 
-.input-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.input-icon {
-  position: absolute;
-  left: 12px;
-  width: 18px;
-  height: 18px;
-  fill: #94a3b8;
-  pointer-events: none;
-}
-
-.input-wrap input {
+.form-input {
   width: 100%;
   height: 46px;
-  padding: 0 14px 0 40px;
+  padding: 0 14px;
   font-size: 14px;
   color: #0f172a;
   background: #f8fafc;
@@ -439,14 +435,24 @@ function goRegister() {
   box-sizing: border-box;
 }
 
-.input-wrap input::placeholder {
+.form-input::placeholder {
   color: #94a3b8;
 }
 
-.input-wrap input:focus {
+.form-input:focus {
   background: #fff;
   border-color: #6366f1;
   box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.12);
+}
+
+.password-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-field .form-input {
+  padding-right: 60px;
 }
 
 .toggle-pwd {

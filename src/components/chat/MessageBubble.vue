@@ -4,16 +4,14 @@ import type { Conversation, Message } from '@/entity'
 import { userStore } from '@/store/user'
 import {
   isQuotableType,
-  isRedPackGrabbedBy,
-  isRedPackOngoing,
   noticeLinesOf,
   parseMentionContent,
-  redPackStatusText,
   rtcMediaLabel,
   rtcTextOf,
   systemTextOf,
 } from '@/utils/chat'
 import { MessageType } from '@/enum/MessageType'
+import { ChatSessionCategory } from '@/enum/ChatSessionCategory'
 import { RtcMediaType } from '@/model/entity/LinkRTCCall'
 import ConvAvatar from './ConvAvatar.vue'
 
@@ -64,7 +62,7 @@ const store = userStore()
  * 无结构化数据时（旧消息）回退到 msg.text。
  */
 const noticeLines = computed<string[]>(() => {
-  const lines = noticeLinesOf(props.msg.notice, store.userId)
+  const lines = noticeLinesOf(props.msg.notice, store.userId, props.resolveName)
   if (lines.length) return lines
   return props.msg.text ? [props.msg.text] : []
 })
@@ -103,9 +101,32 @@ const textSegments = computed(() =>
   }),
 )
 
+/**
+ * 本条图片消息的全部图片 url。机器人会话一条提问可以带多张（BotMediaData.urls），
+ * 普通会话没有 imageUrls，回退成 imageUrl 那一张。
+ */
+const imageList = computed(() => {
+  const urls = props.msg.imageUrls?.filter(Boolean)
+  if (urls?.length) return urls
+  return props.msg.imageUrl ? [props.msg.imageUrl] : []
+})
+
+/**
+ * 机器人（AI）会话里跟在媒体后面的提问文本。
+ *
+ * 只对 category=BOOT 生效：那边一条消息就是 BotQuestionData（media + question），
+ * 媒体/文件和问题得一起显示；普通会话发图文是两条独立消息，媒体气泡的 text 只是 "[图片]" 占位，
+ * 显示出来就成了重复，所以这里必须按会话分类卡死。
+ */
+const botCaption = computed(() => {
+  if (props.conversation.category !== ChatSessionCategory.BOOT) return ''
+  if (props.msg.kind !== 'image' && props.msg.kind !== 'video' && props.msg.kind !== 'file') return ''
+  return props.msg.text?.trim() ?? ''
+})
+
 // ---------- 通话记录（kind === 'rtc'）----------
-/** 本条通话记录是否为视频通话（决定气泡图标：摄像机 / 听筒） */
-const rtcIsVideo = computed(() => props.msg.rtc?.mediaType === RtcMediaType.VIDEO)
+/** 本条通话记录是否为视频通话（决定气泡图标：摄像机 / 听筒）。后端 mediaType: 1=语音, 2=视频 */
+const rtcIsVideo = computed(() => props.msg.rtc?.mediaType === 2)
 
 /** 媒体类型文案：语音通话 / 视频通话 */
 const rtcMediaText = computed(() => rtcMediaLabel(props.msg.rtc?.mediaType))
@@ -125,19 +146,33 @@ const quoteHasThumb = computed(() => !!props.msg.quote?.thumbUrl)
 const redPackBlessing = computed(() => props.msg.redPack?.blessing || '恭喜发财，大吉大利')
 
 /**
- * 我是否已领过这个红包：claimantIds 里有我。
- * 该列表由后端每次抢红包 addToSet 维护，并随抢红包系统消息同步到本地那条红包消息。
+ * 直接从 msg.redPack 读取红包状态（message.data 中包含完整的红包信息）
+ * 当收到 UPDATE_RED_PACKET 事件时，消息中的红包数据会被更新，UI 会自动刷新
  */
-const redPackGrabbed = computed(() => isRedPackGrabbedBy(props.msg.redPack, store.userId))
+const redPackStatus = computed(() => {
+  const status = props.msg.redPack?.status ?? 0
+  const isGrabbed = props.msg.redPack?.claimantIds?.includes(store.userId) || false
 
-/** 状态文案：已领取 / 领取红包 / 已被领完 / 已过期（「已领取」优先） */
-const redPackStatus = computed(() =>
-  redPackStatusText(props.msg.redPack?.status, redPackGrabbed.value),
+  if (isGrabbed) return '已领取'
+  if (status === 2) return '已过期'
+  if (status === 1) return '已被领完'
+  return '领取红包'
+})
+
+/** 红包是否进行中 */
+const redPackIsOngoing = computed(() => (props.msg.redPack?.status ?? 0) === 0)
+
+/** 红包是否已过期 */
+const redPackIsExpired = computed(() => props.msg.redPack?.status === 2)
+
+/** 用户是否已领取 */
+const redPackGrabbed = computed(() =>
+  props.msg.redPack?.claimantIds?.includes(store.userId) || false
 )
 
 /** 我已领过、或已抢完 / 已过期：封面置灰，点开只能看详情 */
 const redPackDone = computed(
-  () => redPackGrabbed.value || !isRedPackOngoing(props.msg.redPack?.status),
+  () => redPackGrabbed.value || !redPackIsOngoing.value,
 )
 
 /** 拼手气红包在封面底栏标注「共 N 个」，单聊（totalCount<=1）不标 */
@@ -150,6 +185,18 @@ const redPackCountText = computed(() => {
 function onRedPackClick() {
   if (props.selectMode) return
   emit('redpack-click', props.msg)
+}
+
+// ---------- 文件消息（kind === 'file'）----------
+/**
+ * 格式化文件大小（字节 → 人类可读）
+ * < 1KB: 显示字节; < 1MB: KB; < 1GB: MB; >= 1GB: GB
+ */
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
 /**
@@ -277,9 +324,20 @@ onBeforeUnmount(closeMenu)
       :color="conversation.color"
     />
     <div class="bubble-wrap">
+      <!-- 多图消息（机器人会话一条提问带多张图）：并排铺开，不加气泡包裹 -->
+      <div v-if="msg.kind === 'image' && imageList.length > 1" class="msg-image-group">
+        <img
+          v-for="(url, i) in imageList"
+          :key="i"
+          :src="url"
+          :alt="msg.text || '图片'"
+          class="msg-image"
+          loading="lazy"
+        />
+      </div>
       <!-- 图片消息：直接展示图片，不加气泡包裹 -->
       <img
-        v-if="msg.kind === 'image' && msg.imageUrl"
+        v-else-if="msg.kind === 'image' && msg.imageUrl"
         :src="msg.imageUrl"
         :alt="msg.text || '图片'"
         class="msg-image"
@@ -303,10 +361,28 @@ onBeforeUnmount(closeMenu)
         <div class="media-thumb">🎬</div>
         <span class="media-name">{{ msg.text }}</span>
       </div>
-      <!-- 文件消息 -->
-      <div v-else-if="msg.kind === 'file'" class="bubble bubble-media">
-        <div class="media-thumb file">📎</div>
-        <span class="media-name">{{ msg.text }}</span>
+      <!-- 文件消息：独立卡片，不套气泡 -->
+      <a
+        v-else-if="msg.kind === 'file' && msg.fileUrl"
+        :href="msg.fileUrl"
+        :download="msg.fileName"
+        class="msg-file"
+      >
+        <div class="file-icon">📎</div>
+        <div class="file-info">
+          <div class="file-name">{{ msg.fileName || msg.text }}</div>
+          <div class="file-meta">
+            <span v-if="msg.fileSuffix" class="file-suffix">{{ msg.fileSuffix.toUpperCase() }}</span>
+            <span v-if="msg.fileSize" class="file-size">{{ formatFileSize(msg.fileSize) }}</span>
+          </div>
+        </div>
+      </a>
+      <!-- 文件占位（无 url 时） -->
+      <div v-else-if="msg.kind === 'file'" class="msg-file file-placeholder">
+        <div class="file-icon">📎</div>
+        <div class="file-info">
+          <div class="file-name">{{ msg.fileName || msg.text }}</div>
+        </div>
       </div>
       <!-- 通话记录：图标（语音/视频）+ 状态文案（未接通/已拒绝/通话时长 mm:ss） -->
       <div v-else-if="msg.kind === 'rtc'" class="bubble bubble-rtc">
@@ -362,6 +438,10 @@ onBeforeUnmount(closeMenu)
             :class="{ all: seg.type === 'all' }"
             @click="seg.type === 'mention' && emit('mention-click', seg.userId)"
           >@{{ seg.name }}</span><template v-else>{{ seg.text }}</template></template></div>
+
+      <!-- 机器人（AI）会话：媒体与提问是同一条消息（BotQuestionData = media + question），
+           媒体渲染完再补一行提问文本。普通会话图文是两条消息，这里不能显示，否则重复。 -->
+      <div v-if="botCaption" class="bubble bot-caption">{{ botCaption }}</div>
 
       <!-- 引用条：在消息内容下方展示「原发送者昵称 : summary」（图片/视频类带小缩略图）；点击跳转到原消息 -->
       <div

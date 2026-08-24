@@ -136,6 +136,7 @@ export class TcpClient {
     this.setStatus(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting')
 
     try {
+        console.log(this.options.url)
       this.ws = new WebSocket(this.options.url, this.options.protocols)
       // 二进制协议：收到的二进制帧以 ArrayBuffer 形式返回（默认是 Blob）
       this.ws.binaryType = 'arraybuffer'
@@ -294,6 +295,9 @@ export class TcpClient {
 
     // 诊断日志：打印收到的每一帧（含心跳 pong），用于确认对端是否回包
     const recvTime = new Date().toLocaleTimeString('zh-CN', { hour12: false })
+    if (msg.action === EventType.HEARTBEAT) {
+      console.log(`[TcpClient] 收到心跳(pong): ${recvTime}`)
+    }
     if (typeof msg.action === 'number') {
       // console.log(`收到帧: ${recvTime} type=${type}(0x${msg.action.toString(16)})`)
     } else {
@@ -503,8 +507,17 @@ export const tcpClient = new TcpClient({
     }
     // body 对应 Java 版 { userId, token }，action = LOGIN(0x1001)
     const frame = encodePackJson(EventType.LOGIN, cred)
+
+    // 打印完整的 PackData（包括头部 + body 的全部二进制数据）
+    const view = new DataView(frame)
+    const magic = view.getUint16(0, false)
+    const action = view.getUint16(2, false)
+    const length = view.getUint32(4, false)
+    const fullPackData = new Uint8Array(frame)
+    const bodyBytes = new Uint8Array(frame, 8, length)
+    const bodyText = new TextDecoder().decode(bodyBytes)
     client.sendBinary(frame)
-    console.log('[认证] 已发送 LOGIN 帧，userId =', cred.userId)
+    console.log('[认证] 已发送 LOGIN 帧')
   },
   // 重连前置校验：息屏/切后台期间服务端登录态可能已经没了（心跳超时被摘、被顶下线、
   // token 过期），此时本地 token 已是废的。所以每次重连**之前**先用 HTTP 问一次服务端，

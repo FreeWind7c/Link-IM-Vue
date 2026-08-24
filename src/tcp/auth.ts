@@ -4,6 +4,8 @@
  * 发送 LOGIN 认证帧。退出登录时清除。
  */
 
+import { resetDefaultMessageCount } from './messageCounter'
+
 const USER_ID_KEY = 'userId'
 const TOKEN_KEY = 'token'
 
@@ -16,6 +18,8 @@ export interface AuthCredentials {
 export function setAuthCredentials(cred: AuthCredentials): void {
   localStorage.setItem(USER_ID_KEY, cred.userId)
   localStorage.setItem(TOKEN_KEY, cred.token)
+  // 新一次登录，收到消息的计数从 0 重新开始
+  resetDefaultMessageCount()
 }
 
 /** 读取登录凭据，缺失则返回 null */

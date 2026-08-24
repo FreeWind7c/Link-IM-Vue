@@ -8,6 +8,7 @@ import ConversationList from './ConversationList.vue'
  * 状态全部由父级（ChatView）透传，自身只做布局与转发。
  */
 defineProps<{
+
   currentUser: { name: string; avatar: string; avatarUrl: string; userNo: string; status: string }
   showUserMenu: boolean
   pendingFriendCount: number

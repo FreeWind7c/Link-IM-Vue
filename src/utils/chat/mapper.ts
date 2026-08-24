@@ -13,6 +13,7 @@ import {
   extractRtcCall,
   extractText,
   extractVideo,
+  extractFile,
   kindOfType,
 } from './message'
 import { extractSystem } from './system'
@@ -42,9 +43,14 @@ export function toUiMessage(rec: StoredMessage, id: number): Message {
     type: rec.type,
     text: rec.text,
     imageUrl: rec.imageUrl,
+    imageUrls: rec.imageUrls,
     imageWidth: rec.imageWidth,
     imageHeight: rec.imageHeight,
     videoUrl: rec.videoUrl,
+    fileUrl: rec.fileUrl,
+    fileName: rec.fileName,
+    fileSuffix: rec.fileSuffix,
+    fileSize: rec.fileSize,
     notice: rec.notice,
     system: rec.system,
     rtc: rec.rtc,
@@ -67,6 +73,7 @@ export function voToStored(vo: LinkDefaultMessageVO, myId: string): StoredMessag
   const kind = kindOfType(vo.type)
   const img = extractImage(vo.type, vo.data)
   const video = extractVideo(vo.type, vo.data)
+  const file = extractFile(vo.type, vo.data)
   const notice = extractNotice(vo.type, vo.data)
   const system = extractSystem(vo.type, vo.data)
   const rtc = extractRtcCall(vo.type, vo.data)
@@ -86,6 +93,10 @@ export function voToStored(vo: LinkDefaultMessageVO, myId: string): StoredMessag
     imageWidth: img.width,
     imageHeight: img.height,
     videoUrl: video.url,
+    fileUrl: file.url,
+    fileName: file.fileName,
+    fileSuffix: file.suffix,
+    fileSize: file.size,
     notice,
     system,
     rtc,
@@ -103,6 +114,8 @@ export function voToSession(c: LinkChatInfoVO, myId: string): StoredSession {
   return {
     chatId: c.chatId,
     type: c.type,
+    // 会话分类：后端未下发时按普通用户会话兜底（0），不至于把普通会话误判成机器人
+    category: c.category ?? 0,
     title: c.title,
     avatar: c.avatar,
     ownerId: c.ownerId || myId,

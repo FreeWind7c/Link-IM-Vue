@@ -17,6 +17,12 @@ export interface StoredSession {
   chatId: string
   /** 会话类型：单聊 / 群聊 */
   type: number
+  /**
+   * 会话分类（ChatSessionCategory）：0 用户、1 系统、2 机器人。
+   * 决定发消息走哪个 action，必须随会话一起落库——否则刷新后先渲染本地会话表、
+   * pull-chat 未回来之前给机器人发消息会错发成 DEFAULT_MESSAGE。
+   */
+  category?: number
   /** 会话标题（单聊为对方昵称，群聊为群名） */
   title: string
   avatar: string

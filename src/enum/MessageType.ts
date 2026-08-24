@@ -9,7 +9,8 @@
  * 保持数值与后端严格一致，不要随意改动。
  */
 export enum MessageType {
-    SYSTEM_MESSAGE = 1000,
+  /** 系统消息 */
+  SYSTEM_MESSAGE = 1000,
   /** 文本消息 */
   TEXT_MESSAGE = 1001,
   /** 图片消息 */
@@ -18,12 +19,14 @@ export enum MessageType {
   VIDEO_MESSAGE = 1003,
   /** 语音消息 */
   VOICE_MESSAGE = 1004,
-  /** 红包消息 */
-  RED_PACK_MESSAGE = 1005,
-
+  /** 文件消息 */
+  FILE_MESSAGE = 1005,
+  /** 通知消息（入群、移除等） */
   NOTICE_MESSAGE = 1006,
-
-  RTC_CALL_MESSAGE  = 1007,
+  /** 红包消息 */
+  RED_PACK_MESSAGE = 1007,
+  /** RTC 通话消息 */
+  RTC_CALL_MESSAGE = 1008,
 }
 
 /** type 值 → MessageType 的反查索引，对应后端的 TYPE_INDEX */

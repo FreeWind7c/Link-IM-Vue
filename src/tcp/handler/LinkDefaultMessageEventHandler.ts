@@ -4,6 +4,7 @@ import { bodyToJson, encodePackJson } from '@/tcp/protocol'
 import { tcpClient } from '@/tcp/client'
 import { appendMessage, type StoredMessage } from '@/tcp/messageStore'
 import { patchSession } from '@/tcp/sessionStore'
+import { saveRedPacket } from '@/tcp/redPacketDB'
 import { AbstractMessage } from '@/model/message'
 import {
   extractGrabRedPacket,
@@ -30,6 +31,7 @@ import {
   unreadOf,
 } from '@/utils/chat'
 import { applyRedPacketGrab } from '@/tcp/redPacketGrab'
+import { nextDefaultMessageIndex } from '@/tcp/messageCounter'
 import { fillSeqGap } from './fillSeqGap'
 import type { LinkEventHandler } from './LinkEventHandler'
 import type { ChatContext } from './ChatContext'
@@ -57,7 +59,14 @@ export class LinkDefaultMessageEventHandler implements LinkEventHandler {
   protected readonly sessionType: number = 1
 
   async handle(body: Uint8Array, ctx: ChatContext): Promise<void> {
+    // 只统计单聊 DEFAULT_MESSAGE；群聊等子类复用本方法但 eventType 不同，不计入
+    if (this.eventType === EventType.DEFAULT_MESSAGE) {
+      console.log(`[${this.logTag}] 这是收到的第 ${nextDefaultMessageIndex()} 条消息`)
+    }
+
     const msg = bodyToJson<AbstractMessage>(body)
+    console.log(`[${this.logTag}] 收到完整消息 JSON:`, JSON.stringify(msg, null, 2))
+    console.log(`[${this.logTag}] msg.id 类型:`, typeof msg?.id, ', 值:', msg?.id)
     if (!msg) return
     await this.handleOne(msg, ctx)
   }
@@ -69,6 +78,12 @@ export class LinkDefaultMessageEventHandler implements LinkEventHandler {
    */
   protected async handleOne(msg: AbstractMessage, ctx: ChatContext): Promise<void> {
     console.log(`[${this.logTag}] 收到后端消息：`, msg, 'type=', msg.type, 'data=', msg.data)
+
+    // 验证消息的必要字段，缺少关键字段的消息直接丢弃
+    if (!msg.chatId || msg.seq == null || msg.type == null) {
+      console.warn(`[${this.logTag}] 消息缺少必要字段，丢弃：`, msg)
+      return
+    }
 
     // 通知消息（NOTICE_MESSAGE）后端不下发 id（GroupMessageInfo 只有 chatId/seq/data/type），
     // 用 chatId + seq 合成稳定的本地主键，既能通过下面的 id 校验，又能在 IndexedDB 去重。
@@ -86,18 +101,26 @@ export class LinkDefaultMessageEventHandler implements LinkEventHandler {
 
     // 收到即回 ACK（EventType.ACK，body 为 LinkAck { id }），告知后端该消息已送达
     if (this.replyAck) {
-      tcpClient.sendBinary(encodePackJson(EventType.ACK, { id: msg.id }))
-      console.log(`[${this.logTag}] 已回 ACK：` + msg.id)
+      // 确保 id 是字符串格式：如果 msg.id 是 ObjectId 对象，转换为字符串
+      const idStr = typeof msg.id === 'string' ? msg.id : String(msg.id)
+      tcpClient.sendBinary(encodePackJson(EventType.ACK, { id: idStr }))
+      console.log(`[${this.logTag}] 已回 ACK：` + idStr)
     }
 
     const myId = ctx.getMyId()
     const fromMe = !!myId && msg.sndId === myId
 
-    // 按会话 ID（chatId）归属到对应会话；找不到则忽略，等会话列表刷新后历史会再被 hydrate
-    const conv = ctx.conversations.find((c) => c.chatId === msg.chatId)
+    // 按会话 ID（chatId）归属到对应会话；找不到则先查询会话信息并添加到列表
+    let conv = ctx.conversations.find((c) => c.chatId === msg.chatId)
     if (!conv) {
-      console.warn('[单聊推送] 未找到对应会话(chatId)，忽略：', msg.chatId)
-      return
+      console.warn(`[${this.logTag}] 未找到对应会话(chatId=${msg.chatId})，尝试查询...`)
+      await ctx.ensureConversation(msg.chatId)
+      // 查询后重新查找
+      conv = ctx.conversations.find((c) => c.chatId === msg.chatId)
+      if (!conv) {
+        console.warn(`[${this.logTag}] 查询会话失败，忽略消息：chatId=${msg.chatId}`)
+        return
+      }
     }
 
     // 0. seq 补洞：收到的消息 seq 与本地会话最新 seq 出现空洞（中间漏了消息）时，
@@ -111,6 +134,15 @@ export class LinkDefaultMessageEventHandler implements LinkEventHandler {
     const img = extractImage(msg.type, msg.data)
     const video = extractVideo(msg.type, msg.data)
     const notice = extractNotice(msg.type, msg.data)
+    if (notice) {
+      console.log(`[${this.logTag}] 收到通知消息 NOTICE_MESSAGE:`, {
+        type: notice.type,
+        text: notice.text,
+        operator: notice.operator,
+        members: notice.members,
+        rawData: msg.data,
+      })
+    }
     const system = extractSystem(msg.type, msg.data)
     if (system) {
       console.log(`[${this.logTag}] 系统消息 action=`, system.action, 'payload=', system.payload)
@@ -146,7 +178,22 @@ export class LinkDefaultMessageEventHandler implements LinkEventHandler {
     const isNew = await appendMessage(record)
     if (!isNew) return // 已处理过的重复消息，不再展示/累加未读
 
-    // 1.5 抢红包系统消息：把领取人并进它指向的那条红包消息（packetMessageId）的 claimantIds。
+    // 1.5 红包消息：同时写入红包表（独立存储红包状态）
+    if (msg.type === MessageType.RED_PACK_MESSAGE && redPack) {
+      await saveRedPacket({
+        packetId: redPack.packetId,
+        messageId: msg.id,
+        chatId: msg.chatId,
+        amount: redPack.amount,
+        blessing: redPack.blessing,
+        totalCount: redPack.totalCount,
+        status: 0, // 初始状态：进行中
+        claimantIds: [], // 初始无人领取
+        timestamp: msg.timestamp,
+      })
+    }
+
+    // 1.6 抢红包系统消息：把领取人并进它指向的那条红包消息（packetMessageId）的 claimantIds。
     //     后端每抢一次都会 addToSet 到红包消息并推这条系统消息，端上据此同步本地那条红包消息，
     //     红包气泡立刻反映「我领过了」（是我自己领的时候），不必等下次拉历史。
     //     幂等，且与「自己抢成功后的乐观更新」重复执行也安全。
@@ -165,7 +212,7 @@ export class LinkDefaultMessageEventHandler implements LinkEventHandler {
     // {@uid}/{@all} 占位符还原成 @昵称（前端本地兜底，后端摘要也会还原）；其余类型用通用摘要。
     let summary: string
     if (msg.type === MessageType.NOTICE_MESSAGE) {
-      const lines = noticeLinesOf(notice, myId)
+      const lines = noticeLinesOf(notice, myId, (uid) => ctx.resolveMemberName(conv.id, uid))
       summary = lines[0] ? (lines.length > 1 ? lines[0] + ' 等' : lines[0]) : text
     } else if (msg.type === MessageType.SYSTEM_MESSAGE) {
       // 昵称解析走群成员缓存；单聊/取不到时 systemTextOf 内部兜底成 userId
@@ -183,7 +230,7 @@ export class LinkDefaultMessageEventHandler implements LinkEventHandler {
     } else {
       summary = summaryOf(kind, text)
     }
-    conv.lastMsg = summary
+    conv.lastMsgSummary = summary
     conv.lastMsgType = msg.type
     conv.time = formatTime(msg.timestamp)
 
@@ -217,10 +264,7 @@ export class LinkDefaultMessageEventHandler implements LinkEventHandler {
       // 这条消息没带可用 seq，位点推不动，未读只能按条累加，否则新消息完全不冒红点
       conv.unread = (Number.isFinite(conv.unread) ? conv.unread : 0) + 1
     }
-    console.log(
-      `[${this.logTag}] 未读计算：seq=${msg.seq} chatId=${msg.chatId} 最新=${conv.lastMsgSeq} ` +
-        `已读=${conv.lastReadSeq} isActive=${isActive} fromMe=${fromMe} => unread=${conv.unread}`,
-    )
+
     conv.lastMsgTime = msg.timestamp
     // 被 @我 且不在该会话内、非本人发：把该消息 seq 追加进未读 @我 列表（去重、升序、≤10）。
     // 正在看该会话（视为已读）/ 自己发的不追加。这是实时兜底，后端 atList 由会话列表接口权威给出。

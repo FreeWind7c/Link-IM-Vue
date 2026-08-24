@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { pullChat } from '@/api/chat'
+import { pullChat, getChat } from '@/api/chat'
 import type { LinkChatInfoVO } from '@/model/entity/LinkChatInfoVO'
 
 /** 单次拉取的会话条数 */
@@ -34,6 +34,26 @@ export const chatStore = defineStore('chat', {
         return this.chats
       } catch (err) {
         console.error('[会话列表] 拉取异常：', err)
+        return null
+      }
+    },
+
+    /**
+     * 查询单个会话。
+     * @returns 成功返回会话信息，失败返回 null。
+     */
+    async getChat(userId: string, chatId: string): Promise<LinkChatInfoVO | null> {
+      if (!userId || !chatId) return null
+      try {
+        const res = await getChat({ userId, chatId })
+        const body = res.data
+        if (body.code !== 200) {
+          console.warn('[查询会话] 失败：', body.msg)
+          return null
+        }
+        return body.data ?? null
+      } catch (err) {
+        console.error('[查询会话] 异常：', err)
         return null
       }
     },

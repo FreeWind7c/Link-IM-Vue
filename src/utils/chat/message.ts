@@ -11,9 +11,51 @@ import type {
   RtcCallInfo,
 } from '@/entity'
 
-/** 生成消息唯一 id（时间戳 + 随机后缀） */
+/** 取 size 字节密码学随机数；非安全上下文（crypto 缺失）退回 Math.random */
+function randomBytes(size: number): Uint8Array {
+  const bytes = new Uint8Array(size)
+  const c = globalThis.crypto
+  if (typeof c?.getRandomValues === 'function') {
+    c.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < size; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  return bytes
+}
+
+/** 数值转定长小写十六进制 */
+function toHex(n: number, width: number): string {
+  return n.toString(16).padStart(width, '0')
+}
+
+/**
+ * 每个页面会话固定的 5 字节随机值，对应 ObjectId 规范里的 per-process random value。
+ * 同一用户开多个标签页时靠它区分，避免两边同秒同计数器撞 id。
+ */
+const PROCESS_UNIQUE = randomBytes(5)
+
+/** 3 字节计数器，随机起点、溢出回绕：保证同一秒内连发多条也不重复 */
+let objectIdCounter = randomBytes(3).reduce((acc, b) => (acc << 8) | b, 0) & 0xffffff
+
+/**
+ * 生成消息唯一 id，格式为 **MongoDB ObjectId 的 24 位小写十六进制串**
+ * （如 `68ab1f3c9d4e5a6b7c8d9e0f`），TS 侧仍是 string，后端可直接
+ * `new ObjectId(id)` 解析。
+ *
+ * 必须是这个格式：AbstractMessage.id / AIBotMessageDTO.id 声明的虽是 String，
+ * 但落库实体带 `@Id`，只有 24 位十六进制才能被 Spring Data 存成真正的 ObjectId；
+ * 后端若把该串转成 `org.bson.types.ObjectId`，非法串会直接抛异常。
+ *
+ * 按 ObjectId 规范拼接：4 字节秒级时间戳 + 5 字节进程随机值 + 3 字节自增计数器。
+ * 时间戳在前保证 id 天然按时间有序。
+ */
 export function genMessageId(): string {
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  const timestamp = Math.floor(Date.now() / 1000) >>> 0
+  objectIdCounter = (objectIdCounter + 1) & 0xffffff
+
+  let hex = toHex(timestamp, 8)
+  for (const byte of PROCESS_UNIQUE) hex += toHex(byte, 2)
+  return hex + toHex(objectIdCounter, 6)
 }
 
 /** 会话内下一条消息的本地自增 id */
@@ -50,15 +92,17 @@ export function kindOfType(type: number): MessageKind {
     ? 'image'
     : type === MessageType.VIDEO_MESSAGE
       ? 'video'
-      : type === MessageType.NOTICE_MESSAGE
-        ? 'notice'
-        : type === MessageType.SYSTEM_MESSAGE
-          ? 'system'
-          : type === MessageType.RTC_CALL_MESSAGE
-            ? 'rtc'
-            : type === MessageType.RED_PACK_MESSAGE
-              ? 'redpack'
-              : 'text'
+      : type === MessageType.FILE_MESSAGE
+        ? 'file'
+        : type === MessageType.NOTICE_MESSAGE
+          ? 'notice'
+          : type === MessageType.SYSTEM_MESSAGE
+            ? 'system'
+            : type === MessageType.RTC_CALL_MESSAGE
+              ? 'rtc'
+              : type === MessageType.RED_PACK_MESSAGE
+                ? 'redpack'
+                : 'text'
 }
 
 /**
@@ -83,13 +127,29 @@ export function normalizeData(data: unknown): Record<string, unknown> {
  * 若后端日后直接把字段放在外层也能兼容。
  */
 function noticePayload(data: unknown): Record<string, unknown> {
+  console.log('[noticePayload] 原始数据:', data)
   let d = normalizeData(data)
-  const hasFields = (o: Record<string, unknown>) =>
-    'inviter' in o || 'joinUser' in o || 'joinUsers' in o || 'text' in o
-  // 最多下钻几层，避免脏数据导致死循环
-  for (let i = 0; i < 5 && !hasFields(d) && d.data != null; i++) {
-    d = normalizeData(d.data)
+  console.log('[noticePayload] normalizeData 后:', d)
+
+  // NoticeData 结构：{ type, chatId, text, data }
+  // type 在外层，data 中是子类的具体字段
+  // 如果当前层级有 type 字段，说明已经是 NoticeData 了，直接返回
+  if ('type' in d && typeof d.type === 'number') {
+    console.log('[noticePayload] 找到 NoticeData，type:', d.type)
+    return d
   }
+
+  // 否则继续下钻查找
+  for (let i = 0; i < 5 && d.data != null; i++) {
+    console.log(`[noticePayload] 下钻第 ${i + 1} 层:`, d.data)
+    d = normalizeData(d.data)
+    if ('type' in d && typeof d.type === 'number') {
+      console.log('[noticePayload] 找到 NoticeData，type:', d.type)
+      break
+    }
+  }
+
+  console.log('[noticePayload] 最终结果:', d)
   return d
 }
 
@@ -107,6 +167,10 @@ export function extractText(type: number, data: unknown): string {
   const d = normalizeData(data)
   // 文本类：data.content
   if (typeof d.content === 'string' && d.content) return d.content
+  // 文件类：data.fileName
+  if (type === MessageType.FILE_MESSAGE) {
+    return typeof d.fileName === 'string' ? d.fileName : '[文件]'
+  }
   // 其余类型按 MessageType 给占位文案
   switch (type) {
     case MessageType.IMAGE_MESSAGE:
@@ -143,10 +207,26 @@ export function extractVideo(type: number, data: unknown): { url?: string } {
   return { url: typeof d.url === 'string' ? d.url : undefined }
 }
 
+/** 从文件消息 data 体（LinkFileData）提取文件信息，非文件返回空 */
+export function extractFile(
+  type: number,
+  data: unknown,
+): { url?: string; fileName?: string; suffix?: string; size?: number } {
+  if (type !== MessageType.FILE_MESSAGE) return {}
+  const d = normalizeData(data)
+  return {
+    url: typeof d.url === 'string' ? d.url : undefined,
+    fileName: typeof d.fileName === 'string' ? d.fileName : undefined,
+    suffix: typeof d.suffix === 'string' ? d.suffix : undefined,
+    size: typeof d.size === 'number' ? d.size : undefined,
+  }
+}
+
 /**
  * 从红包消息 data 体（RedPackData）提取封面数据，非红包返回 undefined。
- * 封面只用 blessing + status 渲染；packetId 是点开时查详情的入参，
- * 缺了它这条红包点开也拉不到详情（后端老数据兜底为空串，UI 侧会提示）。
+ *
+ * <p>消息的 data 包含完整的红包信息：静态快照 + 动态字段（remainAmount、remainCount、status、claimantIds）。
+ * <p>前端直接从 message.data 渲染红包，不再查询红包表。
  */
 export function extractRedPack(type: number, data: unknown): RedPackInfo | undefined {
   if (type !== MessageType.RED_PACK_MESSAGE) return undefined
@@ -155,21 +235,19 @@ export function extractRedPack(type: number, data: unknown): RedPackInfo | undef
     const n = typeof v === 'number' ? v : Number(v)
     return Number.isFinite(n) ? n : 0
   }
-  // 已领取人列表：Jackson 出的是 claimantIds，但若后端某条链路直接吐 Mongo 原始文档，
-  // 字段名会是 @Field 上的 claimant_ids，两个都收一下，缺失/非数组一律当空。
-  const ids = Array.isArray(d.claimantIds)
-    ? d.claimantIds
-    : Array.isArray(d.claimant_ids)
-      ? d.claimant_ids
-      : []
+  const arr = (v: unknown): string[] => {
+    return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []
+  }
   return {
     packetId: typeof d.id === 'string' ? d.id : d.id != null ? String(d.id) : '',
-    // amount 是后端 BigDecimal，序列化后可能是数字也可能是字符串
-    amount: num(d.amount),
+    // totalAmount 和 remainAmount 是后端 BigDecimal，序列化后可能是数字也可能是字符串
+    totalAmount: num(d.totalAmount ?? d.amount),
+    remainAmount: num(d.remainAmount),
+    remainCount: num(d.remainCount),
     status: num(d.status),
     blessing: typeof d.blessing === 'string' ? d.blessing : '',
     totalCount: num(d.totalCount),
-    claimantIds: ids.filter((v) => v != null).map((v) => String(v)),
+    claimantIds: arr(d.claimantIds),
   }
 }
 
@@ -261,8 +339,8 @@ export function extractRtcCall(type: number, data: unknown): RtcCallInfo | undef
     startTime,
     endTime,
   }
-  // 通话时长只在「挂断」且两端时间戳齐全、结束不早于开始时才有意义
-  if (status === RtcCallStatus.HANG_UP && startTime > 0 && endTime >= startTime) {
+  // 通话时长只在状态为 3 (CALL_ENDED) 且两端时间戳齐全、结束不早于开始时才有意义
+  if (status === 3 && startTime > 0 && endTime >= startTime) {
     info.duration = Math.floor((endTime - startTime) / 1000)
   }
   return info
@@ -281,9 +359,12 @@ export function formatCallDuration(seconds: number | undefined): string {
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
 }
 
-/** 通话记录的媒体类型文案：语音通话 / 视频通话 */
+/**
+ * 通话记录的媒体类型文案：语音通话 / 视频通话
+ * 后端 mediaType: 1=语音通话, 2=视频通话
+ */
 export function rtcMediaLabel(mediaType: number | undefined): string {
-  return mediaType === RtcMediaType.VIDEO ? '' : ''
+  return mediaType === 2 ? '视频通话' : '语音通话'
 }
 
 /**
@@ -295,21 +376,34 @@ export function rtcMediaLabel(mediaType: number | undefined): string {
  *  - 已取消(4)  → 「已取消」（主叫在对方接听前主动取消）
  *  - 未接听(5)  → 「未接听」（主叫呼叫超时自动取消）
  */
+/**
+ * 通话记录气泡展示文案。
+ *
+ * 后端 TrtcCallStatusCode 映射：
+ *  0 = NO_ANSWER (未接通)
+ *  1 = CANCEL (主动取消)
+ *  2 = REJECT (被动拒绝)
+ *  3 = CALL_ENDED (挂断，通话结束) - 展示通话时长
+ */
 export function rtcTextOf(rtc: RtcCallInfo | undefined): string {
   if (!rtc) return ''
+    console.log("rtc:",rtc)
   switch (rtc.status) {
-    case RtcCallStatus.UNCONNECTED:
+
+    case 0: // NO_ANSWER
       return '未接通'
-    case RtcCallStatus.REJECTED:
-      return '已拒绝'
-    case RtcCallStatus.CANCELED:
+    case 1: // CANCEL
       return '已取消'
-    case RtcCallStatus.UNANSWERED:
-      return '未接听'
-    case RtcCallStatus.CONNECTED:
-      return '通话中'
-    case RtcCallStatus.HANG_UP:
-      return rtc.duration != null ? `通话时长 ${formatCallDuration(rtc.duration)}` : '通话结束'
+    case 2: // REJECT
+      return '对方已拒绝'
+    case 3: // CALL_ENDED
+      // 计算通话时长：endTime - startTime
+      if (rtc.startTime && rtc.endTime) {
+        const durationMs = rtc.endTime - rtc.startTime
+        const durationSec = Math.floor(durationMs / 1000)
+        return `通话时长 ${formatCallDuration(durationSec)}`
+      }
+      return '通话结束'
     default:
       return ''
   }
@@ -318,7 +412,8 @@ export function rtcTextOf(rtc: RtcCallInfo | undefined): string {
 /** 会话列表用的通话记录摘要，如「[语音通话] 未接通」 */
 export function rtcSummaryOf(rtc: RtcCallInfo | undefined): string {
   if (!rtc) return '[通话]'
-  return `[${rtcMediaLabel(rtc.mediaType)}] ${rtcTextOf(rtc)}`.trim()
+
+    return `[${rtcMediaLabel(rtc.mediaType)}] ${rtcTextOf(rtc)}`.trim()
 }
 
 /**
@@ -385,9 +480,11 @@ function toNoticeUser(v: unknown): NoticeUser {
   }
 }
 
-/** 通知子类型：加入群聊 / 移除群成员（对应后端 JoinGroup/RemoveGroupNoticeData.type） */
-export const NOTICE_JOIN = 1
-export const NOTICE_REMOVE = 2
+/** 通知子类型（对应后端 Notice 各子类的 type）：默认通知 / 入群 / 移除 / 创建群 */
+export const NOTICE_DEFAULT = 1
+export const NOTICE_JOIN = 2
+export const NOTICE_REMOVE = 3
+export const NOTICE_CREATE_GROUP = 4
 
 /** 把任意来源规整成 NoticeUser 数组（单对象/数组/缺省都兼容） */
 function toNoticeUsers(v: unknown): NoticeUser[] {
@@ -397,42 +494,124 @@ function toNoticeUsers(v: unknown): NoticeUser[] {
 
 /**
  * 从通知消息 data 体提取通知数据，非通知返回 undefined。归一成通用结构：
- *  - 入群（type=1，JoinGroupNoticeData）：operator=inviter，members=joinUsers；
- *  - 移除（type=2，RemoveGroupNoticeData）：operator=operationUser，members=removeUsers。
- * 字段名按两种结构兼容取值，type 缺省按入群（1）处理。
+ *  - 默认通知（type=1，DefaultNoticeData）：基础通知类型；
+ *  - 入群（type=2，JoinGroupNoticeData）：operator=inviter，members=joinUsers；
+ *  - 移除（type=3，RemoveGroupNoticeData）：operator=operationUser，members=removeUsers；
+ *  - 创建群（type=4，CreateGroupNoticeData）：creatorId=创建者id。
+ * 字段名按两种结构兼容取值，type 缺省按默认通知（1）处理。
  */
 export function extractNotice(type: number, data: unknown): NoticeInfo | undefined {
+  console.log('[extractNotice] 入口:', { type, MessageType_NOTICE: MessageType.NOTICE_MESSAGE, rawData: data })
   if (type !== MessageType.NOTICE_MESSAGE) return undefined
   const d = noticePayload(data)
-  const subType = typeof d.type === 'number' ? d.type : NOTICE_JOIN
+
+  // NoticeData 结构：type、chatId、text 在外层，子类字段可能在外层或 d.data 中
+  const subType = typeof d.type === 'number' ? d.type : NOTICE_DEFAULT
+  const text = typeof d.text === 'string' ? d.text : ''
+  const subData = normalizeData(d.data) // 子类数据可能在这里
+
+  console.log('[extractNotice] 通知子类型:', {
+    subType,
+    text,
+    d,
+    subData,
+  })
+
   if (subType === NOTICE_REMOVE) {
     return {
       type: NOTICE_REMOVE,
-      operator: toNoticeUser(d.operationUser),
-      members: toNoticeUsers(d.removeUsers),
+      operator: toNoticeUser(d.operationUser ?? subData.operationUser),
+      members: toNoticeUsers(d.removeUsers ?? subData.removeUsers),
+      text,
     }
   }
+
+  if (subType === NOTICE_JOIN) {
+    return {
+      type: NOTICE_JOIN,
+      operator: toNoticeUser(d.inviter ?? subData.inviter),
+      members: toNoticeUsers(d.joinUser ?? d.joinUsers ?? subData.joinUser ?? subData.joinUsers),
+      text,
+    }
+  }
+
+  if (subType === NOTICE_CREATE_GROUP) {
+    const creatorId = (typeof d.creatorId === 'string' ? d.creatorId :
+                       typeof subData.creatorId === 'string' ? subData.creatorId : '')
+    const result = {
+      type: NOTICE_CREATE_GROUP,
+      operator: { id: creatorId, name: '' },
+      members: [],
+      text,
+    }
+    console.log('[extractNotice] 创建群通知数据:', result)
+    return result
+  }
+
+  // 默认通知（type=1）
   return {
-    type: NOTICE_JOIN,
-    operator: toNoticeUser(d.inviter),
-    members: toNoticeUsers(d.joinUser ?? d.joinUsers),
+    type: NOTICE_DEFAULT,
+    text,
+    operator: { id: '', name: '' },
+    members: [],
   }
 }
 
 /**
  * 按当前用户视角 + 通知类型，渲染展示文案（可能多行）。供气泡与会话列表摘要共用。
  *
- * 入群（type=1）：
+ * 默认通知（type=1）：
+ *  - 直接显示 text 字段内容（如"您与对方已是好友，现在可以聊天了!"）。
+ * 入群（type=2）：
  *  - 我是邀请人：每个成员一行「您邀请了{成员}加入群聊」；
  *  - 我是被邀请成员：单行「{邀请人}邀请了您加入群聊」；
  *  - 旁观者：每个成员一行「{邀请人}邀请了{成员}加入群聊」。
- * 移除（type=2）：
+ * 移除（type=3）：
  *  - 我是操作人：每个成员一行「您将{成员}移除群聊」；
  *  - 我是被移除成员：单行「您已被{操作人}移除群聊」；
  *  - 旁观者：每个成员一行「{操作人}将{成员}移除群聊」。
+ * 创建群（type=4）：
+ *  - 我是创建者：「您{text}」（如"您创建了群聊"）；
+ *  - 旁观者：「{创建者昵称}{text}」（如"张三创建了群聊"，需要通过 resolveNickname 查询昵称）。
  */
-export function noticeLinesOf(notice: NoticeInfo | undefined, myId: string): string[] {
+export function noticeLinesOf(
+  notice: NoticeInfo | undefined,
+  myId: string,
+  resolveNickname?: (userId: string) => string | undefined,
+): string[] {
   if (!notice) return []
+
+  // 默认通知：直接返回 text 字段
+  if (notice.type === NOTICE_DEFAULT) {
+    return notice.text ? [notice.text] : []
+  }
+
+  // 创建群通知：creatorId + text
+  if (notice.type === NOTICE_CREATE_GROUP) {
+    const creatorId = notice.operator.id
+    const text = notice.text || '创建了群聊'
+    console.log('[noticeLinesOf] 创建群通知:', {
+      creatorId,
+      text,
+      myId,
+      isMe: creatorId === myId,
+      hasResolve: !!resolveNickname,
+    })
+    if (creatorId === myId) {
+      console.log('[noticeLinesOf] 是自己创建的，返回: 您' + text)
+      return [`您${text}`]
+    }
+    // 查询创建者昵称
+    const nickname = resolveNickname?.(creatorId)
+    console.log('[noticeLinesOf] 查询昵称结果:', nickname)
+    if (nickname) {
+      return [`${nickname}${text}`]
+    }
+    // 查询不到昵称，只显示文本
+    console.log('[noticeLinesOf] 查询不到昵称，只显示文本:', text)
+    return [text]
+  }
+
   // 兼容旧结构（inviter/joinUsers）：旧消息入库时是旧字段名，这里归一兜底
   const legacy = notice as unknown as { inviter?: NoticeUser; joinUsers?: NoticeUser[] }
   const operator = notice.operator ?? legacy.inviter ?? { id: '', name: '' }
@@ -447,21 +626,33 @@ export function noticeLinesOf(notice: NoticeInfo | undefined, myId: string): str
     return members.map((u) => `${opName}将${u.name}移除群聊`)
   }
 
-  // 默认按入群处理
-  if (iAmOperator) return members.map((u) => `您邀请了${u.name}加入群聊`)
-  if (iAmMember) return [`${opName}邀请了您加入群聊`]
-  return members.map((u) => `${opName}邀请了${u.name}加入群聊`)
+  // 入群通知（type=2）
+  if (notice.type === NOTICE_JOIN) {
+    if (iAmOperator) return members.map((u) => `您邀请了${u.name}加入群聊`)
+    if (iAmMember) return [`${opName}邀请了您加入群聊`]
+    return members.map((u) => `${opName}邀请了${u.name}加入群聊`)
+  }
+
+  return []
 }
 
 /**
  * 会话列表用的通知摘要：把多行通知文案合并成一行（取首行，多条时省略号兜底）。
  * lastMsgType === NOTICE_MESSAGE 时，lastMsgSummary 是通知 data 的 JSON 串。
+ * 如果后端已经格式化好文本（兼容旧数据），直接返回原文。
  */
-export function noticeSummaryOf(summary: string, myId: string): string {
+export function noticeSummaryOf(
+  summary: string,
+  myId: string,
+  resolveNickname?: (userId: string) => string | undefined,
+): string {
   const notice = extractNotice(MessageType.NOTICE_MESSAGE, summary)
-  const lines = noticeLinesOf(notice, myId)
+  const lines = noticeLinesOf(notice, myId, resolveNickname)
   const first = lines[0]
-  if (!first) return ''
+  if (!first) {
+    // 如果解析失败，可能是后端已经格式化好的文本，直接返回
+    return typeof summary === 'string' ? summary : ''
+  }
   return lines.length > 1 ? first + ' 等' : first
 }
 

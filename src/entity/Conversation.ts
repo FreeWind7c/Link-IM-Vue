@@ -8,10 +8,12 @@ export interface Conversation {
   id: string // 对端 id：单聊为对方 userId，群聊为 groupId（消息收发以此为 conversationId/rcvId）
   chatId: string // 会话记录 id（来自 LinkChatInfoVO.chatId）
   type: number // 会话类型（来自后端）
+  /** 会话分类（ChatSessionCategory）：0 用户、1 系统、2 机器人。2 → 发消息走 BOT_MESSAGE */
+  category?: number
   name: string
   avatar: string // 头像 URL（可能为空，空时用首字母占位）
   color: string
-  lastMsg: string
+  lastMsgSummary: string
   time: string
   unread: number
   online: boolean

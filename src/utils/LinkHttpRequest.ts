@@ -12,8 +12,11 @@ request.interceptors.request.use(
   (config) => {
     // 注意：在拦截器内部惰性取 store，避免模块加载早于 Pinia 初始化
     const store = userStore()
-    if (store.token) {
-      config.headers['Authorization'] = 'Bearer '+`${store.token}`
+    // 优先从 store 读取，如果 store 中没有，则从 localStorage 读取（防止状态同步延迟）
+    const token = store.token || localStorage.getItem('token')
+    console.log(`[请求拦截器] ${config.method?.toUpperCase()} ${config.url} - store.token: ${store.token ? '有' : '无'}, localStorage: ${localStorage.getItem('token') ? '有' : '无'}, 最终token: ${token ? '有' : '无'}`)
+    if (token) {
+      config.headers['Authorization'] = 'Bearer '+`${token}`
       config.headers['IM-Internal-Request'] = `im-ok`
     }
     return config

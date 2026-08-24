@@ -39,3 +39,73 @@ export interface RtcUserSigVO {
 export function getRtcUserSig(): Promise<AxiosResponse<R<RtcUserSigVO>>> {
   return request.get('/trtc/user-sig')
 }
+
+/**
+ * 发起通话请求参数
+ */
+export interface LinkTrtcStartCallDTO {
+  /** 发送方用户 ID */
+  sndId: string
+  /** 发送方用户名称 */
+  sndName: string
+  /** 接收方用户 ID（群聊时为群 ID） */
+  rcvId: string
+  /** 会话 ID */
+  chatId: string
+  /** 消息 ID */
+  messageId: string
+  /** 类型：1=单聊 2=群聊 */
+  type: number
+  /** 媒体类型：1=语音通话 2=视频通话 */
+  mediaType: number
+}
+
+/**
+ * 发起通话，获取 TRTC 房间号。
+ *
+ * 用于群通话发起前获取统一的房间号，避免 multi group 限制。
+ * 同一个群的通话会分配到同一个房间。
+ */
+export function startCall(data: LinkTrtcStartCallDTO): Promise<AxiosResponse<R<string>>> {
+  return request.post('/trtc/start-call', data)
+}
+
+/**
+ * 通话事件上报数据
+ */
+export interface LinkTrtcCallDTO {
+  /** 会话 ID */
+  chatId: string
+  /** 房间 ID */
+  roomId: string
+  /** 事件类型：0=未接通, 1=主动取消, 2=被动拒绝, 3=挂断通话结束 */
+  eventType: number
+}
+
+/**
+ * 通话状态码
+ */
+export const TrtcCallStatusCode = {
+  /** 未接通 */
+  NO_ANSWER: 0,
+  /** 主动取消 */
+  CANCEL: 1,
+  /** 被动拒绝 */
+  REJECT: 2,
+  /** 挂断，通话结束 */
+  CALL_ENDED: 3,
+} as const
+
+/**
+ * 接通通话上报
+ */
+export function acceptCall(data: Omit<LinkTrtcCallDTO, 'eventType'>): Promise<AxiosResponse<R<void>>> {
+  return request.post('/trtc/accept-call', data)
+}
+
+/**
+ * 挂断通话上报（主动取消、被动拒绝、接通后任意一方挂断）
+ */
+export function hangupCall(data: LinkTrtcCallDTO): Promise<AxiosResponse<R<void>>> {
+  return request.post('/trtc/hangUp-call', data)
+}

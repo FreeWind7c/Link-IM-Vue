@@ -41,14 +41,14 @@ export class LinkApproveFriendEventHandler implements LinkEventHandler {
     ctx.loadFriends()
 
     // 先创建会话，再拉取会话列表（新好友需要先建会话才会出现在会话栏）
-    const myId = ctx.getMyId()
-    if (myId && friend.userId) {
-      try {
-        await createChat({ userId: myId, targetId: friend.friendId ?? '' })
-      } catch (err) {
-        console.error('[创建会话] 失败：', err)
-      }
-    }
+    // const myId = ctx.getMyId()
+    // if (myId && friend.userId) {
+    //   try {
+    //     await createChat({ userId: myId, targetId: friend.friendId ?? '' })
+    //   } catch (err) {
+    //     console.error('[创建会话] 失败：', err)
+    //   }
+    // }
     ctx.loadChats()
   }
 }

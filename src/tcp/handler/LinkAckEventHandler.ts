@@ -1,5 +1,6 @@
 import { EventType } from '@/enum/EventType'
 import { MessageType } from '@/enum/MessageType'
+import { ChatSessionCategory } from '@/enum/ChatSessionCategory'
 import { bodyToJson } from '@/tcp/protocol'
 import { getMessage, patchMessage } from '@/tcp/messageStore'
 import { patchSession, type StoredSession } from '@/tcp/sessionStore'
@@ -31,16 +32,61 @@ export class LinkAckEventHandler implements LinkEventHandler {
     await patchMessage(ack.id, { seq: ack.seq })
 
     const conv = ctx.conversations.find((c) => c.chatId === ack.chatId)
-    if (!conv) return
+    if (!conv) {
+      // 会话不在内存中（可能还未加载），但 seq 已经更新到 IndexedDB，
+      // 下次加载会话时会读取到正确的 seq，所以这里可以安全返回
+      console.log(`[ACK] 收到 ${ack.id} 的 ACK，seq=${ack.seq}（会话未加载）`)
+      return
+    }
 
     // seq 补洞（发消息侧）：自己发消息得到的 seq 若跳过了本地最新 seq，
     // 说明发消息前漏收了他人消息，按 [本地最新 seq, ack.seq] 区间补齐中间消息。
+    //
+    // 机器人会话跳过：AI 消息走 BOT_MESSAGE 独立链路，不在 complete-message 的消息库里，
+    // 补洞只会拿回空数组并白发一次请求；且一问一答本就不存在漏收他人消息的场景。
+    const isBoot = conv.category === ChatSessionCategory.BOOT
     const sessionType = conv.isGroup ? 2 : 1
-    const filled = await fillSeqGap(conv, ack.seq, sessionType, ctx, 'ACK')
+    const filled = isBoot ? false : await fillSeqGap(conv, ack.seq, sessionType, ctx, 'ACK')
+
+    // 刷新后场景：消息可能在 IndexedDB 中但不在内存的 conv.messages 里。
+    // 如果找不到对应的气泡，尝试从 IndexedDB 加载这条消息并插入到界面。
+    let bubble = conv.messages.find((m) => m.backendId === ack.id)
+    if (!bubble) {
+      const stored = await getMessage(ack.id)
+      if (stored && stored.fromMe) {
+        // 从 IndexedDB 加载到的消息，转换成 UI 气泡并插入
+        const nextId = conv.messages.length ? Math.max(...conv.messages.map((m) => m.id)) + 1 : 1
+        bubble = {
+          id: nextId,
+          backendId: stored.id,
+          seq: ack.seq,
+          fromMe: true,
+          sndId: stored.sndId,
+          type: stored.type,
+          text: stored.text,
+          imageUrl: stored.imageUrl,
+          imageUrls: stored.imageUrls,
+          imageWidth: stored.imageWidth,
+          imageHeight: stored.imageHeight,
+          videoUrl: stored.videoUrl,
+          fileUrl: stored.fileUrl,
+          fileName: stored.fileName,
+          fileSuffix: stored.fileSuffix,
+          fileSize: stored.fileSize,
+          mentions: stored.mentions,
+          mentionAll: stored.mentionAll,
+          quote: stored.quote,
+          time: formatTime(stored.timestamp),
+          kind: stored.kind,
+          status: 'sent',
+        }
+        conv.messages.push(bubble)
+        console.log(`[ACK] 从 IndexedDB 恢复消息 ${ack.id} 到界面`)
+      }
+    }
 
     // 把刚发出消息的气泡回填 seq；补洞插入的他人消息（seq 更小）追加在了它后面，
     // 按 seq 重排即可纠正顺序（补洞的中间消息排到这条之前）。
-    const bubble = conv.messages.find((m) => m.backendId === ack.id)
     if (bubble) bubble.seq = ack.seq
     if (filled) sortMessagesBySeq(conv)
 
@@ -67,7 +113,7 @@ export class LinkAckEventHandler implements LinkEventHandler {
         sent.kind === 'text' && sent.type === MessageType.TEXT_MESSAGE
           ? renderMentionText(sent.text, { snapshots: sent.mentions })
           : summaryOf(sent.kind, sent.text)
-      conv.lastMsg = summary
+      conv.lastMsgSummary = summary
       conv.time = formatTime(sent.timestamp)
       conv.lastMsgTime = sent.timestamp
       // 自己发的消息：群摘要不加发送者前缀

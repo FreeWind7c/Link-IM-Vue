@@ -45,6 +45,12 @@ export interface ChatContext {
   upsertConversation(vo: LinkChatInfoVO): void | Promise<void>
 
   /**
+   * 确保会话存在于列表中，不存在则从后端查询并插入。
+   * 收到消息时如果本地会话列表没有该会话，调用此方法获取会话信息。
+   */
+  ensureConversation(chatId: string): void | Promise<void>
+
+  /**
    * 收到对端来电（RTCEventType.CALL）：弹出「接受/拒绝」框。
    * 由控制层驱动来电弹窗的显隐与数据。
    */
@@ -54,4 +60,10 @@ export interface ChatContext {
    * 通话结束（收到对端 CANCEL / HANG_UP）：由控制层关闭来电框与通话弹窗。
    */
   onCallEnded(): void
+
+  /**
+   * 开关某机器人会话的「AI 正在思考」动画（convId = 会话在列表里的 id）。
+   * 提问发出时由控制层置 true，AI 回答到达时由 BOT_MESSAGE 处理器置 false。
+   */
+  setBotThinking(convId: string, thinking: boolean): void
 }

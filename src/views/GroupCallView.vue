@@ -6,9 +6,12 @@ import { TUICallKit, TUIStore, StoreName } from '@trtc/calls-uikit-vue'
 import { trtcManager } from '@/tcp/rtc/trtcManager'
 import { ensureTrtc, trtcError } from '@/tcp/rtc/trtcBootstrap'
 import { genMessageId } from '@/utils/chat'
+import { startCall } from '@/api/rtc'
+import { getAuthCredentials } from '@/tcp/auth'
+import { userStore } from '@/store/user'
 
 /**
- * 群通话独立页（腾讯云 TRTC）。
+ * 通话独立页（腾讯云 TRTC）：支持单聊和群聊。
  *
  * ── 为什么单独一个页面 ──
  * 通话界面全屏且要长时间停留，压在聊天页上会互相干扰（滚动、快捷键、遮挡）。
@@ -17,7 +20,9 @@ import { genMessageId } from '@/utils/chat'
  * 会通过 loadChats + 拉取补齐，消息不会丢。
  *
  * ── 主叫 / 被叫怎么进来 ──
- *  - 主叫：聊天页选完成员后 push 到本页，query 带 role=caller + 被叫名单，本页负责拨号；
+ *  - 主叫：聊天页点通话按钮后 push 到本页，query 带 role=caller，本页负责拨号；
+ *    - 单聊：query 带 type=single + peerId（对端用户ID）；
+ *    - 群聊：query 带被叫名单 users（逗号分隔的用户ID）。
  *  - 被叫：来电由引擎（groupCallSync 的 onIncoming）触发跳转，query 只带 role=callee。
  *    接听/拒接的按钮是 TUICallKit 自带的，我方不做接听弹窗。
  *
@@ -69,13 +74,72 @@ function onCallStatus(status?: unknown) {
   if (sawActive) leave('通话结束')
 }
 
-/** 主叫：真正拨号 */
-async function dial(mode: 'voice' | 'video', chatId: string, userIds: string[]) {
+/** 主叫：发起单聊通话 */
+async function dialSingle(mode: 'voice' | 'video', chatId: string, peerId: string) {
+  const messageId = genMessageId()
+
+  // 获取当前用户 ID 和名称
+  const sndId = getAuthCredentials()?.userId ?? ''
+  const store = userStore()
+  const sndName = store.userInfo?.nickName || store.userInfo?.account || ''
+
+  // 先请求后端发起通话，获取 roomId
+  const roomIdResp = await startCall({
+    sndId,
+    sndName,
+    rcvId: peerId, // 单聊时 rcvId 是对端用户 ID
+    chatId,
+    messageId,
+    type: 1, // 1=单聊
+    mediaType: mode === 'voice' ? 1 : 2, // 1=语音通话 2=视频通话
+  })
+
+  if (roomIdResp.data?.code !== 200 || !roomIdResp.data.data) {
+    throw new Error(roomIdResp.data?.msg || '获取房间号失败')
+  }
+
+  const roomId = roomIdResp.data.data
+
+  await trtcManager.callSingle(peerId, mode, chatId, messageId, roomId)
+  console.log('[GroupCall] 单聊发起成功:', messageId, 'roomId:', roomId)
+
+  // 拨号已经发出，把 query 里的发起参数抹掉
+  void router.replace({
+    name: 'group-call',
+    query: { ...route.query, role: 'callee', peerId: undefined },
+  })
+}
+
+/** 主叫：发起群组通话 */
+async function dialGroup(mode: 'voice' | 'video', chatId: string, groupId: string, userIds: string[]) {
   // messageId 在此生成，经 TRTC 的 userData 透传给所有被叫，
   // 使三端的状态上报归到同一条通话记录（详见 groupCallSync）
   const messageId = genMessageId()
-  await trtcManager.call(userIds, mode, chatId, messageId)
-  console.log('[GroupCall] 发起成功:', messageId)
+
+  // 获取当前用户 ID 和名称
+  const sndId = getAuthCredentials()?.userId ?? ''
+  const store = userStore()
+  const sndName = store.userInfo?.nickName || store.userInfo?.account || ''
+
+  // 先请求后端发起通话，获取 roomId，避免 multi group 限制
+  const roomIdResp = await startCall({
+    sndId,
+    sndName,
+    rcvId: groupId, // 群聊时 rcvId 就是群 ID
+    chatId,
+    messageId,
+    type: 2, // 2=群聊
+    mediaType: mode === 'voice' ? 1 : 2, // 1=语音通话 2=视频通话
+  })
+
+  if (roomIdResp.data?.code !== 200 || !roomIdResp.data.data) {
+    throw new Error(roomIdResp.data?.msg || '获取房间号失败')
+  }
+
+  const roomId = roomIdResp.data.data
+
+  await trtcManager.callGroup(userIds, mode, chatId, groupId, messageId, roomId)
+  console.log('[GroupCall] 群聊发起成功:', messageId, 'roomId:', roomId)
 
   // 拨号已经发出，把 query 里的发起参数抹掉：
   // 否则用户在通话中刷新页面，本页会照着 query 再拨一次，凭空多出一通电话。
@@ -100,26 +164,49 @@ onMounted(async () => {
 
   const role = String(route.query.role ?? '')
   const chatId = String(route.query.chatId ?? '')
-  const groupName = String(route.query.groupName ?? '')
   const mode = route.query.mode === 'voice' ? 'voice' : 'video'
-  const userIds = String(route.query.users ?? '')
-    .split(',')
-    .filter(Boolean)
+  const callType = String(route.query.type ?? 'group') // 默认群聊
 
   if (role === 'caller') {
-    if (!chatId || userIds.length === 0) {
-      message.error('通话参数缺失')
-      leave('缺少 chatId 或被叫名单')
-      return
-    }
-    hint.value = groupName ? `正在呼叫「${groupName}」…` : '正在呼叫…'
-    try {
-      await dial(mode, chatId, userIds)
-    } catch (err) {
-      console.error('[GroupCall] 发起失败:', err)
-      message.error('发起通话失败')
-      leave('拨号失败')
-      return
+    if (callType === 'single') {
+      // 单聊通话
+      const peerId = String(route.query.peerId ?? '')
+      const peerName = String(route.query.peerName ?? '')
+      if (!chatId || !peerId) {
+        message.error('通话参数缺失')
+        leave('缺少 chatId 或 peerId')
+        return
+      }
+      hint.value = peerName ? `正在呼叫「${peerName}」…` : '正在呼叫…'
+      try {
+        await dialSingle(mode, chatId, peerId)
+      } catch (err) {
+        console.error('[GroupCall] 单聊发起失败:', err)
+        message.error('发起通话失败')
+        leave('拨号失败')
+        return
+      }
+    } else {
+      // 群聊通话
+      const groupId = String(route.query.groupId ?? '')
+      const groupName = String(route.query.groupName ?? '')
+      const userIds = String(route.query.users ?? '')
+        .split(',')
+        .filter(Boolean)
+      if (!chatId || userIds.length === 0) {
+        message.error('通话参数缺失')
+        leave('缺少 chatId 或被叫名单')
+        return
+      }
+      hint.value = groupName ? `正在呼叫「${groupName}」…` : '正在呼叫…'
+      try {
+        await dialGroup(mode, chatId, groupId, userIds)
+      } catch (err) {
+        console.error('[GroupCall] 群聊发起失败:', err)
+        message.error('发起通话失败')
+        leave('拨号失败')
+        return
+      }
     }
   }
 

@@ -57,7 +57,7 @@ function atLabel(conv: Conversation): string {
         <div class="conv-bottom">
           <span class="conv-last">
             <span v-if="atCount(conv)" class="conv-atme">{{ atLabel(conv) }}</span>
-            <span>{{ senderPrefix(conv) }}<span v-if="senderPrefix(conv)">&nbsp;</span>{{ conv.lastMsg }}</span>
+            <span>{{ senderPrefix(conv) }}<span v-if="senderPrefix(conv)">&nbsp;</span>{{ conv.lastMsgSummary }}</span>
           </span>
           <span v-if="conv.unread" class="badge" :class="{ atme: atCount(conv) }">{{ conv.unread }}</span>
           <span v-else-if="atCount(conv)" class="conv-dot" aria-label="有人@我"></span>

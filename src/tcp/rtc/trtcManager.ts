@@ -1,12 +1,11 @@
 import { TUICallKitAPI, CallMediaType } from '@trtc/calls-uikit-vue'
-import { getRtcUserSig } from '@/api/rtc'
+import { getRtcUserSig, hangupCall, TrtcCallStatusCode } from '@/api/rtc'
 import { groupCallSync } from '@/tcp/rtc/groupCallSync'
 import { GROUP_CALL_TIMEOUT_SEC } from '@/model/entity/LinkRtcGroupCall'
 import { RtcMediaType } from '@/model/entity/LinkRTCCall'
 
 /**
- * TRTC 管理器：专门用于群组音视频通话（参与人数 > 2）。
- * 一对一通话继续走自建 WebRTC（rtcSession）。
+ * TRTC 管理器：用于所有音视频通话（单聊和群聊）。
  *
  * ── init() 到底做了什么 ──
  * TUICallKitAPI.init() 一次性做了两件事：
@@ -35,6 +34,8 @@ class TRTCManager {
   private currentUserId = ''
   /** init() 的进行中 Promise，避免并发调用重复初始化 */
   private initTask: Promise<void> | null = null
+  /** hangup 是否已打过补丁，避免重复包装（多次 init 会套娃） */
+  private hangupPatched = false
 
   /**
    * 初始化 TRTC（用户登录后调用一次）。
@@ -60,7 +61,17 @@ class TRTCManager {
 
     const { sdkAppId, userSig } = await this.fetchCredential(userId)
 
+    // 在初始化前拦截腾讯云的日志输出
+    this.suppressTrtcLogs()
+
     await TUICallKitAPI.init({ userID: userId, userSig, SDKAppID: sdkAppId })
+
+    // 关闭 TRTC 日志输出
+    try {
+      TUICallKitAPI.setLogLevel(4) // 0=VERBOSE 1=DEBUG 2=INFO 3=WARN 4=ERROR 5=NONE
+    } catch (err) {
+      console.warn('[TRTC] 设置日志级别失败：', err)
+    }
 
     this.initialized = true
     this.currentUserId = userId
@@ -74,7 +85,78 @@ class TRTCManager {
       console.error('[TRTC] 绑定同步层失败，通话可用但不会产生通话记录：', err)
     }
 
+    // 给 hangup 打补丁，拦截主动挂断（含 UIKit 自带按钮）
+    this.patchHangup()
+
     console.log('[TRTC] 初始化成功:', userId)
+  }
+
+  /**
+   * 给 TUICallKitAPI.hangup 打补丁：调用前打印"主动挂断"并上报给后端。
+   * UIKit 自带的挂断按钮和我们自己的 hangup() 走的是同一个单例方法，
+   * 所以这里包一次就能同时拦住两条路。
+   */
+  private patchHangup(): void {
+    if (this.hangupPatched) return
+    const original = TUICallKitAPI.hangup.bind(TUICallKitAPI)
+    TUICallKitAPI.hangup = async function patchedHangup() {
+      const roomId = groupCallSync.getRoomId()
+      const chatId = groupCallSync.getChatId()
+      const type = groupCallSync.getType()
+      console.log('主动挂断', 'roomId:', roomId, 'type:', type)
+
+      // 上报主动取消/挂断事件给后端，仅单聊时调用
+      if (chatId && roomId && type === 1) {
+        hangupCall({
+          chatId,
+          roomId,
+          eventType: TrtcCallStatusCode.CANCEL
+        }).catch((err) => {
+          console.warn('[TRTC] 上报主动挂断事件失败：', err)
+        })
+      }
+
+      return original()
+    }
+    this.hangupPatched = true
+  }
+
+  /**
+   * 拦截腾讯云 TRTC/IM 的日志输出。
+   * 这些日志来自 SDK 内部，无法通过配置关闭，只能在 console 层面过滤。
+   */
+  private suppressTrtcLogs(): void {
+    const originalLog = console.log
+    const originalWarn = console.warn
+    const originalInfo = console.info
+
+    const trtcKeywords = [
+      'LiteChat',
+      'tuikit engine',
+      '[ExitDetection]',
+      'TUICallEngine',
+      'TUICallKit',
+      'call_manager',
+      'account_manager',
+      'im_event_channel',
+    ]
+
+    const shouldSuppress = (args: unknown[]): boolean => {
+      const msg = args.join(' ')
+      return trtcKeywords.some((keyword) => msg.includes(keyword))
+    }
+
+    console.log = (...args: unknown[]) => {
+      if (!shouldSuppress(args)) originalLog.apply(console, args)
+    }
+
+    console.warn = (...args: unknown[]) => {
+      if (!shouldSuppress(args)) originalWarn.apply(console, args)
+    }
+
+    console.info = (...args: unknown[]) => {
+      if (!shouldSuppress(args)) originalInfo.apply(console, args)
+    }
   }
 
   /**
@@ -108,6 +190,41 @@ class TRTCManager {
   }
 
   /**
+   * 发起单聊通话。
+   *
+   * @param userId     被叫用户 ID
+   * @param type       视频或语音
+   * @param chatId     会话 ID
+   * @param messageId  本次通话的消息 ID
+   * @param roomId     房间号（从后端 /start-call 获取）
+   */
+  async callSingle(
+    userId: string,
+    type: 'video' | 'voice',
+    chatId: string,
+    messageId: string,
+    roomId: string,
+  ): Promise<void> {
+    if (!this.initialized) throw new Error('[TRTC] 未初始化，请先调用 init()')
+    if (!userId) throw new Error('[TRTC] 被叫用户 ID 不能为空')
+
+    const mediaType = type === 'video' ? RtcMediaType.VIDEO : RtcMediaType.VOICE
+
+    // 单聊没有 groupId，传空串；登记上下文并上报 CALL
+    const userData = groupCallSync.startAsCaller(messageId, chatId, '', mediaType, [userId], roomId, 1)
+
+    await TUICallKitAPI.calls({
+      userIDList: [userId],
+      type: type === 'video' ? CallMediaType.VIDEO : CallMediaType.AUDIO,
+      strRoomID: roomId,
+      userData,
+      timeout: 30, // 单聊超时30秒
+    })
+
+    console.log('[TRTC] 发起单聊通话:', { userId, type, messageId, roomId })
+  }
+
+  /**
    * 发起群组通话。
    *
    * 关键点：把 messageId 通过 TRTC 的 userData 透传给所有被叫，
@@ -117,13 +234,17 @@ class TRTCManager {
    * @param userIDList 被叫用户 ID 列表（不含自己）
    * @param type       视频或语音
    * @param chatId     群会话 ID
+   * @param groupId    群 ID
    * @param messageId  本次通话的消息 ID（由调用方生成，贯穿整通通话）
+   * @param roomId     房间号（从后端获取，同一群使用同一房间号避免 multi group 限制）
    */
-  async call(
+  async callGroup(
     userIDList: string[],
     type: 'video' | 'voice',
     chatId: string,
+    groupId: string,
     messageId: string,
+    roomId: string,
   ): Promise<void> {
     if (!this.initialized) throw new Error('[TRTC] 未初始化，请先调用 init()')
     if (userIDList.length === 0) throw new Error('[TRTC] 被叫用户列表不能为空')
@@ -132,16 +253,17 @@ class TRTCManager {
 
     // 先登记上下文并上报 CALL，再真正拨号：
     // 这样即使 calls() 失败，后端也已有记录，随后的 NOT_CONNECTED 会把它更新为未接通。
-    const userData = groupCallSync.startAsCaller(messageId, chatId, mediaType, userIDList)
+    const userData = groupCallSync.startAsCaller(messageId, chatId, groupId, mediaType, userIDList, roomId, 2)
 
     await TUICallKitAPI.calls({
       userIDList,
       type: type === 'video' ? CallMediaType.VIDEO : CallMediaType.AUDIO,
+      strRoomID: roomId,
       userData,
       timeout: GROUP_CALL_TIMEOUT_SEC,
     })
 
-    console.log('[TRTC] 发起群组通话:', { userIDList, type, messageId })
+    console.log('[TRTC] 发起群组通话:', { userIDList, type, messageId, roomId })
   }
 
   /**

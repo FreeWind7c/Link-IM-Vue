@@ -6,6 +6,12 @@ export interface LinkChatInfoVO {
   chatId: string
   /** 会话类型：单聊 / 群聊（与后端约定一致） */
   type: number
+  /**
+   * 会话分类（ChatSessionCategory）：0 用户、1 系统、2 机器人。
+   * 为 2 时聊天走 EventType.BOT_MESSAGE(1023) + AIBotMessageDTO，而不是 DEFAULT_MESSAGE。
+   * 后端仅单聊会话（createSingleVo）下发该字段，群聊恒为 0。
+   */
+  category: number
   /** 会话标题（单聊为对方昵称，群聊为群名） */
   title: string
   avatar: string

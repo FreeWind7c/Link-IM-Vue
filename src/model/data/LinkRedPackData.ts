@@ -1,10 +1,11 @@
 import { LinkData } from './LinkData'
 
 /**
- * 红包消息数据，对应后端 com.link.im.model.data.RedPackData。
+ * 红包消息数据，对应后端 com.link.im.entity.data.RedPackData。
  *
- * 红包封面只用得到 blessing（祝福语）+ status（状态）两项，
- * 其余字段（id / amount / totalCount）用于点开后拉详情与展示「共 N 个」。
+ * <p>包含完整的红包信息：静态快照（id、总额、祝福语、总份数）+ 动态字段（剩余金额、剩余份数、状态、领取人列表）。
+ * <p>前端直接从 message.data 渲染红包，不再查询红包表。
+ * <p>通过 UPDATE_RED_PACKET 事件实时更新消息中的红包状态。
  */
 export class LinkRedPackData extends LinkData {
   /**
@@ -15,10 +16,7 @@ export class LinkRedPackData extends LinkData {
   id: string = ''
 
   /** 红包总金额（BigDecimal，序列化后可能是数字或字符串） */
-  amount: number | string = 0
-
-  /** 状态：0 进行中 1 已抢完 2 已过期退款，与后端 RedPacket.status 对齐 */
-  status: number = 0
+  totalAmount: number | string = 0
 
   /** 祝福语 */
   blessing: string = ''
@@ -26,13 +24,16 @@ export class LinkRedPackData extends LinkData {
   /** 红包总份数。单聊红包恒为 1，拼手气红包用于渲染「共 N 个」 */
   totalCount: number = 0
 
-  /**
-   * 已领取该红包的用户 id 列表，对应后端 RedPackData.claimantIds（Mongo 字段 claimant_ids）。
-   *
-   * 后端每抢一次都 addToSet 进这条红包消息，并随抢红包系统消息
-   * （SystemGrabRedPacketData，带 packetMessageId）推给会话内成员，
-   * 端上据此把红包气泡从「领取红包」刷成「已领取」——不必点开就知道自己领过没有。
-   */
+  /** 剩余可抢金额（抢一次原子扣减） */
+  remainAmount: number | string = 0
+
+  /** 剩余可抢份数（抢一次原子 -1，抢到 0 即抢完） */
+  remainCount: number = 0
+
+  /** 红包状态：0 进行中 1 已抢完 2 已过期退款 */
+  status: number = 0
+
+  /** 已领取该红包的用户 id 列表 */
   claimantIds: string[] = []
 }
 
