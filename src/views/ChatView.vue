@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { useChatController } from '@/composables/useChatController'
+import { useChatController, ACTIVE_NAV_TAB_KEY } from '@/composables/useChatController'
+import NavigationBar from '@/components/chat/NavigationBar.vue'
 import ChatSidebar from '@/components/chat/ChatSidebar.vue'
+import ContactsView from '@/components/chat/ContactsView.vue'
+import ContactEmpty from '@/components/chat/ContactEmpty.vue'
+import FriendRequestDetail from '@/components/chat/FriendRequestDetail.vue'
+import FriendDetail from '@/components/chat/FriendDetail.vue'
 import ChatHeader from '@/components/chat/ChatHeader.vue'
 import ChatEmpty from '@/components/chat/ChatEmpty.vue'
 import MessageList from '@/components/chat/MessageList.vue'
 import ChatComposer from '@/components/chat/ChatComposer.vue'
+import ThemeToggle from '@/components/chat/ThemeToggle.vue'
 import AddFriendModal from '@/components/chat/AddFriendModal.vue'
 import NewFriendsModal from '@/components/chat/NewFriendsModal.vue'
 import GroupChatModal from '@/components/chat/GroupChatModal.vue'
@@ -19,13 +25,166 @@ import RechargeModal from '@/components/chat/RechargeModal.vue'
 import ForwardPickModal from '@/components/chat/ForwardPickModal.vue'
 import CallModal from '@/components/chat/CallModal.vue'
 import IncomingCallModal from '@/components/chat/IncomingCallModal.vue'
-import { ref, watch } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { RtcMediaType } from '@/model/entity/LinkRTCCall'
 import { accept, reject } from '@/tcp/handler/LinkRtcEventHandler'
 import { useCallController } from '@/composables/useCallController'
+import type { LinkFriendRequestVO, LinkFriendInfoVO } from '@/api/friend'
 import '@/assets/chat.css'
 
 const c = useChatController()
+
+// 导航栏状态
+type NavTab = 'chats' | 'contacts' | 'files' | 'workspace' | 'notifications' | 'settings'
+
+const NAV_TABS: NavTab[] = ['chats', 'contacts', 'files', 'workspace', 'notifications', 'settings']
+
+// 刷新后恢复上次选中的导航页签；存的值非法或没存过时回到会话
+function restoreNavTab(): NavTab {
+  const saved = localStorage.getItem(ACTIVE_NAV_TAB_KEY)
+  return saved && (NAV_TABS as string[]).includes(saved) ? (saved as NavTab) : 'chats'
+}
+
+const activeNavTab = ref<NavTab>(restoreNavTab())
+const activeConvTab = ref<'all' | 'unread' | 'single' | 'group'>('all')
+const navExpanded = ref(false)
+
+// 记住当前页签，刷新后恢复。用 watch 而不是写在点击回调里，
+// 是为了覆盖「从好友详情发消息/发起通话」这类直接改 activeNavTab 的场景。
+watch(activeNavTab, (tab) => {
+  localStorage.setItem(ACTIVE_NAV_TAB_KEY, tab)
+})
+
+// 通知数量（示例）
+const notificationCount = ref(0)
+
+// 计算所有会话的未读消息总数
+const totalUnreadCount = computed(() => {
+  return c.filteredConversations.value.reduce((sum, conv) => sum + (conv.unread || 0), 0)
+})
+
+// 通讯录选中状态
+const selectedRequest = ref<LinkFriendRequestVO>()
+const selectedFriend = ref<LinkFriendInfoVO>()
+const processingFriendRequest = ref(false)
+
+function onNavTabChange(tab: NavTab) {
+  activeNavTab.value = tab
+  // 切换到通讯录时，清空选中状态
+  if (tab === 'contacts') {
+    selectedRequest.value = undefined
+    selectedFriend.value = undefined
+  }
+}
+
+// 选中好友申请
+function onSelectRequest(request: LinkFriendRequestVO) {
+  selectedRequest.value = request
+  selectedFriend.value = undefined
+}
+
+// 选中好友
+function onSelectFriend(friend: LinkFriendInfoVO) {
+  selectedFriend.value = friend
+  selectedRequest.value = undefined
+}
+
+// 同意好友申请
+async function onApproveFriendRequest() {
+  if (!selectedRequest.value || processingFriendRequest.value) return
+  processingFriendRequest.value = true
+  try {
+    await c.acceptFriend(selectedRequest.value.id, selectedRequest.value.friendId)
+    // 更新选中的申请状态
+    selectedRequest.value.status = 1
+  } finally {
+    processingFriendRequest.value = false
+  }
+}
+
+// 拒绝好友申请
+async function onRejectFriendRequest() {
+  if (!selectedRequest.value || processingFriendRequest.value) return
+  processingFriendRequest.value = true
+  try {
+    await c.rejectFriend(selectedRequest.value.id, selectedRequest.value.friendId)
+    // 更新选中的申请状态
+    selectedRequest.value.status = 2
+  } finally {
+    processingFriendRequest.value = false
+  }
+}
+
+// 从好友详情发消息
+function onSendMessageToFriend() {
+  if (!selectedFriend.value) return
+  // 切换到会话视图
+  activeNavTab.value = 'chats'
+  // 查找或创建与该好友的会话
+  const friendId = selectedFriend.value.userId
+  const existingConv = c.filteredConversations.value.find(conv => conv.chatId === friendId)
+  if (existingConv) {
+    c.selectConversation(existingConv.id)
+  } else {
+    // 创建新会话（通过发送空消息触发）
+    c.selectConversation(friendId)
+  }
+}
+
+// 从好友详情发起语音通话
+function onVoiceCallToFriend() {
+  if (!selectedFriend.value) return
+  activeNavTab.value = 'chats'
+  const friendId = selectedFriend.value.userId
+  const existingConv = c.filteredConversations.value.find(conv => conv.chatId === friendId)
+  if (existingConv) {
+    c.selectConversation(existingConv.id)
+  }
+  // 发起语音通话
+  void call.startSingleCall('voice', friendId, friendId, selectedFriend.value.nickname)
+}
+
+// 从好友详情发起视频通话
+function onVideoCallToFriend() {
+  if (!selectedFriend.value) return
+  activeNavTab.value = 'chats'
+  const friendId = selectedFriend.value.userId
+  const existingConv = c.filteredConversations.value.find(conv => conv.chatId === friendId)
+  if (existingConv) {
+    c.selectConversation(existingConv.id)
+  }
+  // 发起视频通话
+  void call.startSingleCall('video', friendId, friendId, selectedFriend.value.nickname)
+}
+
+// 主题切换
+function onThemeToggle() {
+  const currentTheme = document.documentElement.getAttribute('data-theme')
+  const newTheme = currentTheme === 'dark' ? 'light' : 'dark'
+  document.documentElement.setAttribute('data-theme', newTheme)
+  localStorage.setItem('chat-theme', newTheme)
+}
+
+// 点击空白处关闭所有弹出菜单
+function handleClickOutside(event: MouseEvent) {
+  const target = event.target as HTMLElement
+
+  // 关闭header三个点菜单
+  if (c.showHeaderMenu.value && !target.closest('.header-actions')) {
+    c.showHeaderMenu.value = false
+  }
+
+  // 关闭表情面板
+  if (c.showEmoji.value && !target.closest('.composer-tools')) {
+    c.showEmoji.value = false
+  }
+}
+
+// 监听activeId变化，关闭所有弹出菜单
+watch(() => c.activeId.value, () => {
+  c.showHeaderMenu.value = false
+  c.showEmoji.value = false
+})
 
 /**
  * 通话控制器：统一管理单聊与群聊通话（都使用腾讯云 TRTC）。
@@ -71,37 +230,96 @@ function startCall(mode: 'voice' | 'video') {
 
 const onVoiceCall = () => startCall('voice')
 const onVideoCall = () => startCall('video')
+
+// 挂载时添加全局点击监听
+onMounted(() => {
+  document.addEventListener('click', handleClickOutside)
+})
+
+// 卸载时移除监听
+onUnmounted(() => {
+  document.removeEventListener('click', handleClickOutside)
+})
 </script>
 
 <template>
-  <div class="chat-layout">
-    <!-- 左侧栏 -->
-    <ChatSidebar
+  <div class="chat-layout" :class="{ 'nav-expanded': navExpanded }">
+    <!-- 左侧主导航栏 -->
+    <NavigationBar
+      v-model:expanded="navExpanded"
+      :active-tab="activeNavTab"
+      :notification-count="notificationCount"
+      :unread-count="totalUnreadCount"
+      :pending-friend-count="c.pendingFriendCount.value"
       :current-user="c.currentUser"
-      :show-user-menu="c.showUserMenu.value"
+      :conn-status="c.connStatus.value"
+      @tab-change="onNavTabChange"
+      @user-click="c.openMyProfile"
+      @theme-toggle="onThemeToggle"
+    />
+
+    <!-- 会话列表栏 -->
+    <ChatSidebar
+      v-if="activeNavTab === 'chats'"
       :pending-friend-count="c.pendingFriendCount.value"
       :search="c.search.value"
       :conversations="c.filteredConversations.value"
       :active-id="c.activeId.value"
       :loading-chats="c.loadingChats.value"
-      @update:show-user-menu="c.showUserMenu.value = $event"
+      :active-conv-tab="activeConvTab"
       @update:search="c.search.value = $event"
+      @update:active-conv-tab="activeConvTab = $event"
       @add-friend="c.onAddFriend"
       @new-friends="c.openNewFriends"
       @group-chat="c.openGroupChat"
       @wallet="c.openWallet"
       @logout="c.onLogout"
       @select="c.selectConversation"
-      @avatar-click="c.openMyProfile"
     />
 
-    <!-- 主聊天区 -->
-    <section class="main">
-      <!-- 未选中会话：空状态占位 -->
-      <ChatEmpty v-if="!c.hasActiveConversation.value" />
+    <!-- 通讯录视图 -->
+    <ContactsView
+      v-if="activeNavTab === 'contacts'"
+      :pending-friend-count="c.pendingFriendCount.value"
+      @new-friends="c.openNewFriends"
+      @mark-processed="c.markFriendRequestProcessed"
+      @select-request="onSelectRequest"
+      @select-friend="onSelectFriend"
+    />
 
-      <!-- 已选中会话：正常聊天界面 -->
-      <template v-else>
+    <!-- 主聊天区或通讯录详情区 -->
+    <section class="main">
+      <!-- 通讯录模式：显示联系人详情 -->
+      <template v-if="activeNavTab === 'contacts'">
+        <!-- 未选中任何人：空状态 -->
+        <ContactEmpty v-if="!selectedRequest && !selectedFriend" />
+
+        <!-- 选中好友申请：显示申请详情 -->
+        <FriendRequestDetail
+          v-else-if="selectedRequest"
+          :request="selectedRequest"
+          :processing="processingFriendRequest"
+          @approve="onApproveFriendRequest"
+          @reject="onRejectFriendRequest"
+        />
+
+        <!-- 选中好友：显示好友详情 -->
+        <FriendDetail
+          v-else-if="selectedFriend"
+          :friend="selectedFriend"
+          @send-message="onSendMessageToFriend"
+          @voice-call="onVoiceCallToFriend"
+          @video-call="onVideoCallToFriend"
+        />
+      </template>
+
+      <!-- 会话模式：正常聊天界面 -->
+      <template v-else-if="activeNavTab === 'chats'">
+        <!-- 未选中会话：空状态占位 -->
+        <ChatEmpty v-if="!c.hasActiveConversation.value" />
+
+        <!-- 已选中会话：正常聊天界面 -->
+        <template v-else>
         <ChatHeader
           :conversation="c.activeConversation.value"
           :conn-status="c.connStatus.value"
@@ -182,6 +400,7 @@ const onVideoCall = () => startCall('video')
             <input :ref="(el) => (c.fileInputRef.value = el as HTMLInputElement | null)" type="file" hidden @change="c.onFilePicked" />
           </template>
         </ChatComposer>
+      </template>
       </template>
     </section>
 

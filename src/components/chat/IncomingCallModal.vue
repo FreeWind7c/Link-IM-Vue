@@ -85,7 +85,7 @@ const emit = defineEmits<{
 }
 .incoming-name {
   font-size: 18px;
-  font-weight: 600;
+
 }
 .incoming-type {
   color: #888;

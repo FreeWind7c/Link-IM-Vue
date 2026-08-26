@@ -11,7 +11,7 @@ export class LinkNoticeData extends LinkData {
   /** 通知类型：1=默认，2=入群，3=移除，4=创建群 */
   type = 1
   /** 通知所属会话 id */
-  chatId = ''
+  chatId =
   /** 通知文本内容 */
   text = ''
   /** 子类具体数据 */

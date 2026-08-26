@@ -210,7 +210,7 @@ function goLogin() {
   align-items: center;
   gap: 10px;
   font-size: 22px;
-  font-weight: 700;
+
   letter-spacing: 0.5px;
 }
 
@@ -225,7 +225,7 @@ function goLogin() {
 .brand-title {
   margin: 40px 0 12px;
   font-size: 32px;
-  font-weight: 700;
+
 }
 
 .brand-desc {
@@ -308,7 +308,7 @@ function goLogin() {
 .form-header h2 {
   margin: 0 0 6px;
   font-size: 24px;
-  font-weight: 700;
+
   color: #0f172a;
 }
 
@@ -326,7 +326,7 @@ function goLogin() {
   display: block;
   margin-bottom: 8px;
   font-size: 13px;
-  font-weight: 600;
+
   color: #334155;
 }
 
@@ -376,7 +376,7 @@ function goLogin() {
   background: transparent;
   color: #6366f1;
   font-size: 13px;
-  font-weight: 600;
+
   cursor: pointer;
   padding: 4px 6px;
 }
@@ -399,7 +399,7 @@ function goLogin() {
   justify-content: center;
   gap: 10px;
   font-size: 15px;
-  font-weight: 700;
+
   letter-spacing: 2px;
   color: #fff;
   background: linear-gradient(135deg, #6366f1, #7c3aed);

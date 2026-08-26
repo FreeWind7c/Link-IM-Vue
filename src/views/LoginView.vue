@@ -8,7 +8,7 @@ import { setAuthCredentials } from '@/tcp/auth'
 import { userStore } from '@/store/user'
 import { friendStore } from '@/store/friend'
 import { chatStore } from '@/store/chat'
-import { ACTIVE_CONV_KEY } from '@/composables/useChatController'
+import { ACTIVE_CONV_KEY, ACTIVE_NAV_TAB_KEY } from '@/composables/useChatController'
 import { auth } from '@/api/user'
 import { detectPlatform } from '@/model/enum/platform'
 
@@ -124,6 +124,8 @@ async function handleLogin() {
     // 清掉上次会话的选中记录：登录是「全新进入」，聊天页应保持空会话状态，
     // 不恢复上一个账号/上一次残留的选中会话（恢复仅用于刷新场景）。
     localStorage.removeItem(ACTIVE_CONV_KEY)
+    // 同理，导航页签也回到默认的「会话」，不沿用上一个账号停留的页签
+    localStorage.removeItem(ACTIVE_NAV_TAB_KEY)
 
     if (form.remember) {
       localStorage.setItem('rememberedUser', form.account)
@@ -301,7 +303,7 @@ function goRegister() {
   align-items: center;
   gap: 10px;
   font-size: 22px;
-  font-weight: 700;
+
   letter-spacing: 0.5px;
 }
 
@@ -316,7 +318,7 @@ function goRegister() {
 .brand-title {
   margin: 40px 0 12px;
   font-size: 32px;
-  font-weight: 700;
+
 }
 
 .brand-desc {
@@ -399,7 +401,7 @@ function goRegister() {
 .form-header h2 {
   margin: 0 0 6px;
   font-size: 24px;
-  font-weight: 700;
+
   color: #0f172a;
 }
 
@@ -417,7 +419,7 @@ function goRegister() {
   display: block;
   margin-bottom: 8px;
   font-size: 13px;
-  font-weight: 600;
+
   color: #334155;
 }
 
@@ -462,7 +464,7 @@ function goRegister() {
   background: transparent;
   color: #6366f1;
   font-size: 13px;
-  font-weight: 600;
+
   cursor: pointer;
   padding: 4px 6px;
 }
@@ -494,7 +496,7 @@ function goRegister() {
   font-size: 13px;
   color: #6366f1;
   text-decoration: none;
-  font-weight: 600;
+
 }
 
 .link:hover {
@@ -519,7 +521,7 @@ function goRegister() {
   justify-content: center;
   gap: 10px;
   font-size: 15px;
-  font-weight: 700;
+
   letter-spacing: 2px;
   color: #fff;
   background: linear-gradient(135deg, #6366f1, #7c3aed);

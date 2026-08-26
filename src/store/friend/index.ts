@@ -25,7 +25,11 @@ export const friendStore = defineStore('friend', {
           console.warn('[好友列表] 拉取失败：', body.msg)
           return null
         }
-        this.friends = body.data ?? []
+        // query-friend 不返回 userNo，归一化成 '' 保证字段一定存在
+        this.friends = (body.data ?? []).map((item) => ({
+          ...item,
+          userNo: item.userNo ?? '',
+        }))
         this.loaded = true
         return this.friends
       } catch (err) {

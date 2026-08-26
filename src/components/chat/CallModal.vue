@@ -356,7 +356,7 @@ onBeforeUnmount(stopCapture)
 }
 .call-name {
   font-size: 18px;
-  font-weight: 600;
+
 }
 .call-status {
   color: #888;

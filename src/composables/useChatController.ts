@@ -104,6 +104,9 @@ import type { LinkRTCCall } from '@/model/entity/LinkRTCCall'
 /** 当前选中会话的本地存储 key（刷新后恢复用） */
 export const ACTIVE_CONV_KEY = 'activeConvId'
 
+/** 当前选中主导航页签的本地存储 key（刷新后恢复用） */
+export const ACTIVE_NAV_TAB_KEY = 'activeNavTab'
+
 /** 单次拉取的聊天记录条数 */
 const HISTORY_LIMIT = 50
 
@@ -2211,6 +2214,14 @@ export function useChatController() {
     message.info(`已拒绝 ${req.nickname || '对方'} 的好友请求（接口待接入）`)
   }
 
+  // 标记好友请求为已处理（用于 ContactsView 更新微标）
+  function markFriendRequestProcessed(friendId: string, status: 'accepted' | 'rejected') {
+    const req = friendRequests.find((r) => r.userId === friendId)
+    if (req) {
+      req.status = status
+    }
+  }
+
   // ---------- 发起群聊 ----------
   const showGroupChat = ref(false)
   // 群聊弹窗中选中的好友「下标」集合（按下标标识，避免后端 userId 缺失/重复导致全选）
@@ -2495,7 +2506,10 @@ export function useChatController() {
   // 已存在按 targetId 更新资料、保留消息；不存在则新增。供 mergeChats 与实时事件（被邀请进群）复用。
   function upsertConversationInList(c: LinkChatInfoVO | StoredSession) {
     const isGroup = c.type === 2
-    const unread = unreadOf(c.lastMsgSeq, c.lastReadSeq)
+    // 优先使用后端返回的 unreadCount，如果没有则通过 seq 计算
+    const unread = 'unreadCount' in c && typeof c.unreadCount === 'number'
+      ? c.unreadCount
+      : unreadOf(c.lastMsgSeq, c.lastReadSeq)
     // atList（未读 @我 的 seq）后端会话 VO 与本地会话表都带；发送者元信息仅本地会话表带
     const atList = c.atList ?? []
     const lastMsgSndName = 'lastMsgSndName' in c ? c.lastMsgSndName : undefined
@@ -2942,6 +2956,7 @@ export function useChatController() {
     closeNewFriends,
     acceptFriend,
     rejectFriend,
+    markFriendRequestProcessed,
     // 发起群聊
     showGroupChat,
     groupSelectedIndexes,

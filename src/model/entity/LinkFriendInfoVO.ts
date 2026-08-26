@@ -4,6 +4,8 @@
  */
 export interface LinkFriendInfoVO {
   userId: string
+  /** 用户编号（账号），/api/friend/my-friend 返回；query-friend 不返回时归一化为 '' */
+  userNo: string
   nickname: string
   avatar: string
   remark: string

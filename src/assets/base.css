@@ -1,5 +1,10 @@
+/* 自定义字体：方正仿宋（简体） */
+
 /* color palette from <https://github.com/vuejs/theme> */
 :root {
+  /* 品牌字体栈：字体未加载/缺字时回落到系统仿宋 */
+
+
   --vt-c-white: #ffffff;
   --vt-c-white-soft: #f8f8f8;
   --vt-c-white-mute: #f2f2f2;

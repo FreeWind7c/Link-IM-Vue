@@ -4,8 +4,7 @@ import type { SocketStatus } from '@/tcp/client'
 import ConvAvatar from './ConvAvatar.vue'
 
 /**
- * 聊天区头部：对端信息 + 连接状态 + 「三个点」菜单。
- * 三个点点击后展开菜单：群聊显示「群信息」，单聊显示「个人信息」。
+ * 聊天区头部：对端信息 + 连接状态 + 三个点菜单。
  */
 defineProps<{
   conversation: Conversation
@@ -42,11 +41,11 @@ const emit = defineEmits<{
     </div>
 
     <div class="header-actions">
-      <button class="icon-btn" title="更多" @click="emit('toggle-menu')">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
-          />
+      <button class="icon-btn header-action-btn" title="更多" @click="emit('toggle-menu')">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="12" cy="5" r="2" />
+          <circle cx="12" cy="12" r="2" />
+          <circle cx="12" cy="19" r="2" />
         </svg>
       </button>
 
